@@ -87,8 +87,8 @@ Render a project folder without a server:
 
 ## Deploy with Docker
 
-Every commit on the default branch that passes CI is published as an image:
-`ghcr.io/clems4ever/webdaw:latest` (and `:sha-<commit>`). It holds the server and the web
+Every commit on `dev` that passes CI is published as an image:
+`ghcr.io/clems4ever/webdaw:latest` (also tagged `:dev` and `:sha-<commit>`). It holds the server and the web
 interface, keeps everything under `/data`, listens on port 7890 and is configured by environment
 variables (`DAW_PUBLIC_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET_FILE`; see `daw` without
 arguments for the rest).

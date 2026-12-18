@@ -2,7 +2,7 @@ name: CI
 
 # Every push and pull request: the API spec and its generated code agree, the server and the UI
 # each build, pass lint, and pass their tests with at least 85% coverage, and the Docker image
-# builds (it is published by publish.yml once this passes on the default branch).
+# builds. A push to dev that passes all of it publishes the image (master only mirrors upstream).
 on:
   push:
     branches: [main, master, dev]
@@ -85,5 +85,43 @@ jobs:
         with:
           context: .
           push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  publish:
+    # ghcr.io/<owner>/webdaw, tagged latest, dev and sha-<commit>
+    name: Publish image
+    needs: [api, server, ui, docker]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Image name and tags
+        id: names
+        run: |
+          image="ghcr.io/$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')/webdaw"
+          sha="$(git rev-parse --short=7 HEAD)"
+          echo "tags=$image:latest,$image:dev,$image:sha-$sha" >> "$GITHUB_OUTPUT"
+          echo "created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.names.outputs.tags }}
+          labels: |
+            org.opencontainers.image.title=Web DAW
+            org.opencontainers.image.description=A digital audio workstation that runs as a server
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.created=${{ steps.names.outputs.created }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
