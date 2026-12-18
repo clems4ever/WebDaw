@@ -704,6 +704,137 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Totals across the server. */
+        get: operations["adminStats"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every user, newest first. */
+        get: operations["adminListUsers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/users/{uid}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                uid: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        /** One user and the projects they own or edit. */
+        get: operations["adminGetUser"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/users/{uid}/ban": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                uid: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Suspend an account at once: its sessions end, its live connections close, it cannot sign in
+         *     again, and (by default) the agent tokens of its projects are replaced. Its projects stay
+         *     usable by their other contributors; banning again updates the reason.
+         */
+        post: operations["adminBanUser"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/users/{uid}/unban": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                uid: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Lift a ban; the user can sign in again. */
+        post: operations["adminUnbanUser"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/projects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every project, newest first. */
+        get: operations["adminListProjects"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/projects/{pid}/transfer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pid: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Hand a project to another user (made a contributor if needed); the previous owner becomes an editor. */
+        post: operations["adminTransferProject"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/devices": {
         parameters: {
             query?: never;
@@ -966,6 +1097,91 @@ export interface components {
         };
         /** @description Any JSON value. */
         Json: unknown;
+        AdminUser: {
+            id: string;
+            email: string;
+            name: string;
+            picture?: string | null;
+            /** @description Unix seconds of the first sign-in (or import). */
+            created: number;
+            /** @description Unix seconds of the last sign-in or use of the app (to the day); null if never signed in. */
+            last_seen?: number | null;
+            projects_owned: number;
+            /** @description Projects of others this user edits. */
+            projects_shared: number;
+            /** @description Samples in the user's library. */
+            samples: number;
+            samples_bytes: number;
+            banned: boolean;
+            /** @description Unix seconds. */
+            banned_at?: number | null;
+            ban_reason?: string | null;
+            banned_by?: string | null;
+        };
+        AdminUserList: {
+            /** @description Users matching the search, across all pages. */
+            total: number;
+            users: components["schemas"]["AdminUser"][];
+        };
+        AdminProject: {
+            id: string;
+            name: string;
+            owner: components["schemas"]["User"];
+            owner_banned: boolean;
+            /** @description The user's role, when listed for a user (owner or editor). */
+            role?: string | null;
+            /** @description Contributors, the owner included. */
+            members: number;
+            /** @description Unix seconds. */
+            created: number;
+            /** @description Unix seconds of the last change to the song. */
+            updated: number;
+            /** @description Disk used by the project's folder (song, audio, renders). */
+            bytes: number;
+            /** @description Loaded in memory now. */
+            open: boolean;
+            /** @description Live connections (browsers and agents) now. */
+            clients: number;
+        };
+        AdminProjectList: {
+            total: number;
+            projects: components["schemas"]["AdminProject"][];
+        };
+        AdminUserDetail: {
+            user: components["schemas"]["AdminUser"];
+            projects: components["schemas"]["AdminProject"][];
+        };
+        AdminStats: {
+            users: number;
+            banned_users: number;
+            /** @description Users seen in the last 7 days. */
+            active_users_7d: number;
+            active_users_30d: number;
+            new_users_30d: number;
+            projects: number;
+            new_projects_30d: number;
+            /** @description Projects loaded in memory now. */
+            open_projects: number;
+            /** @description Live connections now, all projects. */
+            clients: number;
+            /** @description All users' sample libraries. */
+            samples_bytes: number;
+        };
+        BanRequest: {
+            /** @description Kept with the ban; shown to admins only. */
+            reason?: string;
+            /** @description Who decided it (an admin's email), kept with the ban. */
+            by?: string;
+            /**
+             * @description Replace the agent token of every project the user owns or edits (default true): they
+             *     may have copied them. Agents of the other contributors need the new token.
+             */
+            rotate_agent_tokens?: boolean;
+        };
+        TransferRequest: {
+            /** @description The new owner: a user id or the email of someone who has signed in. */
+            to: string;
+        };
     };
     responses: {
         /** @description The request was refused or failed. */
@@ -983,6 +1199,13 @@ export interface components {
         SampleId: string;
         MemberId: string;
         CommentId: string;
+        UserId: string;
+        /** @description Only entries whose name or email contain this text (any case). */
+        Search: string;
+        /** @description Entries to skip (default 0). */
+        Offset: number;
+        /** @description At most this many entries (default 50, at most 200). */
+        Limit: number;
     };
     requestBodies: never;
     headers: never;
@@ -2177,6 +2400,190 @@ export interface operations {
                 };
             };
             401: components["responses"]["Error"];
+        };
+    };
+    adminStats: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminStats"];
+                };
+            };
+            401: components["responses"]["Error"];
+        };
+    };
+    adminListUsers: {
+        parameters: {
+            query?: {
+                /** @description Only entries whose name or email contain this text (any case). */
+                q?: components["parameters"]["Search"];
+                /** @description Entries to skip (default 0). */
+                offset?: components["parameters"]["Offset"];
+                /** @description At most this many entries (default 50, at most 200). */
+                limit?: components["parameters"]["Limit"];
+                /** @description Only banned (true) or only not banned (false) users. */
+                banned?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminUserList"];
+                };
+            };
+            401: components["responses"]["Error"];
+        };
+    };
+    adminGetUser: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                uid: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminUserDetail"];
+                };
+            };
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+        };
+    };
+    adminBanUser: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                uid: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["BanRequest"];
+            };
+        };
+        responses: {
+            /** @description The user */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminUser"];
+                };
+            };
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+        };
+    };
+    adminUnbanUser: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                uid: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The user. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminUser"];
+                };
+            };
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+        };
+    };
+    adminListProjects: {
+        parameters: {
+            query?: {
+                /** @description Only entries whose name or email contain this text (any case). */
+                q?: components["parameters"]["Search"];
+                /** @description Entries to skip (default 0). */
+                offset?: components["parameters"]["Offset"];
+                /** @description At most this many entries (default 50, at most 200). */
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminProjectList"];
+                };
+            };
+            401: components["responses"]["Error"];
+        };
+    };
+    adminTransferProject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pid: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransferRequest"];
+            };
+        };
+        responses: {
+            /** @description The project. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminProject"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
         };
     };
     getDevices: {

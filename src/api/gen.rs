@@ -26,6 +26,8 @@ pub enum Scheme {
     Session,
     /// A project's agent token: `Authorization: Bearer` or `?token=`.
     Agent,
+    /// The server's admin token: `Authorization: Bearer`.
+    Admin,
 }
 
 /// What a typed operation sees of the request besides its parameters and body.
@@ -119,6 +121,13 @@ pub const OPERATIONS: &[Operation] = &[
     Operation { id: "reactWithKey", method: "POST", path: "/hooks/projects/{pid}/comments/{cid}/reaction", schemes: &[] },
     Operation { id: "socket", method: "GET", path: "/api/projects/{pid}/ws", schemes: &[Scheme::Session, Scheme::Agent] },
     Operation { id: "mcp", method: "POST", path: "/mcp/{pid}", schemes: &[Scheme::Agent, Scheme::Session] },
+    Operation { id: "adminStats", method: "GET", path: "/api/admin/stats", schemes: &[Scheme::Admin] },
+    Operation { id: "adminListUsers", method: "GET", path: "/api/admin/users", schemes: &[Scheme::Admin] },
+    Operation { id: "adminGetUser", method: "GET", path: "/api/admin/users/{uid}", schemes: &[Scheme::Admin] },
+    Operation { id: "adminBanUser", method: "POST", path: "/api/admin/users/{uid}/ban", schemes: &[Scheme::Admin] },
+    Operation { id: "adminUnbanUser", method: "POST", path: "/api/admin/users/{uid}/unban", schemes: &[Scheme::Admin] },
+    Operation { id: "adminListProjects", method: "GET", path: "/api/admin/projects", schemes: &[Scheme::Admin] },
+    Operation { id: "adminTransferProject", method: "POST", path: "/api/admin/projects/{pid}/transfer", schemes: &[Scheme::Admin] },
     Operation { id: "getDevices", method: "GET", path: "/api/devices", schemes: &[] },
     Operation { id: "describe", method: "GET", path: "/api/describe", schemes: &[] },
     Operation { id: "llmsTxt", method: "GET", path: "/llms.txt", schemes: &[] },
@@ -445,6 +454,114 @@ pub struct ReactionRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdminStats {
+    pub users: i64,
+    pub banned_users: i64,
+    /// Users seen in the last 7 days.
+    pub active_users_7d: i64,
+    pub active_users_30d: i64,
+    pub new_users_30d: i64,
+    pub projects: i64,
+    pub new_projects_30d: i64,
+    /// Projects loaded in memory now.
+    pub open_projects: i64,
+    /// Live connections now, all projects.
+    pub clients: i64,
+    /// All users' sample libraries.
+    pub samples_bytes: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdminUser {
+    pub id: String,
+    pub email: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
+    /// Unix seconds of the first sign-in (or import).
+    pub created: i64,
+    /// Unix seconds of the last sign-in or use of the app (to the day); null if never signed in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen: Option<i64>,
+    pub projects_owned: i64,
+    /// Projects of others this user edits.
+    pub projects_shared: i64,
+    /// Samples in the user's library.
+    pub samples: i64,
+    pub samples_bytes: i64,
+    pub banned: bool,
+    /// Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub banned_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ban_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub banned_by: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdminUserList {
+    /// Users matching the search, across all pages.
+    pub total: i64,
+    pub users: Vec<AdminUser>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdminProject {
+    pub id: String,
+    pub name: String,
+    pub owner: User,
+    pub owner_banned: bool,
+    /// The user's role, when listed for a user (owner or editor).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    /// Contributors, the owner included.
+    pub members: i64,
+    /// Unix seconds.
+    pub created: i64,
+    /// Unix seconds of the last change to the song.
+    pub updated: i64,
+    /// Disk used by the project's folder (song, audio, renders).
+    pub bytes: i64,
+    /// Loaded in memory now.
+    pub open: bool,
+    /// Live connections (browsers and agents) now.
+    pub clients: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdminUserDetail {
+    pub user: AdminUser,
+    pub projects: Vec<AdminProject>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BanRequest {
+    /// Kept with the ban; shown to admins only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Who decided it (an admin's email), kept with the ban.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    /// Replace the agent token of every project the user owns or edits (default true): they
+    /// may have copied them. Agents of the other contributors need the new token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotate_agent_tokens: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdminProjectList {
+    pub total: i64,
+    pub projects: Vec<AdminProject>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransferRequest {
+    /// The new owner: a user id or the email of someone who has signed in.
+    pub to: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Error {
     pub error: String,
 }
@@ -752,6 +869,60 @@ pub struct McpParams {
     pub actor: Option<String>,
 }
 
+/// Path and query parameters of `adminListUsers`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct AdminListUsersParams {
+    /// Only entries whose name or email contain this text (any case).
+    pub q: Option<String>,
+    /// Entries to skip (default 0).
+    pub offset: Option<i64>,
+    /// At most this many entries (default 50, at most 200).
+    pub limit: Option<i64>,
+    /// Only banned (true) or only not banned (false) users.
+    pub banned: Option<bool>,
+}
+
+/// Path and query parameters of `adminGetUser`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct AdminGetUserParams {
+    pub uid: String,
+}
+
+/// Path and query parameters of `adminBanUser`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct AdminBanUserParams {
+    pub uid: String,
+}
+
+/// Path and query parameters of `adminUnbanUser`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct AdminUnbanUserParams {
+    pub uid: String,
+}
+
+/// Path and query parameters of `adminListProjects`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct AdminListProjectsParams {
+    /// Only entries whose name or email contain this text (any case).
+    pub q: Option<String>,
+    /// Entries to skip (default 0).
+    pub offset: Option<i64>,
+    /// At most this many entries (default 50, at most 200).
+    pub limit: Option<i64>,
+}
+
+/// Path and query parameters of `adminTransferProject`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct AdminTransferProjectParams {
+    pub pid: String,
+}
+
 /// Path and query parameters of `describe`.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
@@ -913,6 +1084,29 @@ pub trait Api: Send + Sync + 'static {
     /// `POST /mcp/{pid}`: MCP (JSON-RPC over HTTP) for agents, on one project.
     fn mcp(&self, who: Self::Principal, params: McpParams, request: Request) -> impl Future<Output = Response> + Send;
 
+    /// `GET /api/admin/stats`: Totals across the server.
+    fn admin_stats(&self, who: Self::Principal, req: Req) -> impl Future<Output = Result<AdminStats, ApiError>> + Send;
+
+    /// `GET /api/admin/users`: Every user, newest first.
+    fn admin_list_users(&self, who: Self::Principal, req: Req, params: AdminListUsersParams) -> impl Future<Output = Result<AdminUserList, ApiError>> + Send;
+
+    /// `GET /api/admin/users/{uid}`: One user and the projects they own or edit.
+    fn admin_get_user(&self, who: Self::Principal, req: Req, params: AdminGetUserParams) -> impl Future<Output = Result<AdminUserDetail, ApiError>> + Send;
+
+    /// `POST /api/admin/users/{uid}/ban`: Suspend an account at once: its sessions end, its live connections close, it cannot sign in
+    /// again, and (by default) the agent tokens of its projects are replaced. Its projects stay
+    /// usable by their other contributors; banning again updates the reason.
+    fn admin_ban_user(&self, who: Self::Principal, req: Req, params: AdminBanUserParams, body: Option<BanRequest>) -> impl Future<Output = Result<AdminUser, ApiError>> + Send;
+
+    /// `POST /api/admin/users/{uid}/unban`: Lift a ban; the user can sign in again.
+    fn admin_unban_user(&self, who: Self::Principal, req: Req, params: AdminUnbanUserParams) -> impl Future<Output = Result<AdminUser, ApiError>> + Send;
+
+    /// `GET /api/admin/projects`: Every project, newest first.
+    fn admin_list_projects(&self, who: Self::Principal, req: Req, params: AdminListProjectsParams) -> impl Future<Output = Result<AdminProjectList, ApiError>> + Send;
+
+    /// `POST /api/admin/projects/{pid}/transfer`: Hand a project to another user (made a contributor if needed); the previous owner becomes an editor.
+    fn admin_transfer_project(&self, who: Self::Principal, req: Req, params: AdminTransferProjectParams, body: TransferRequest) -> impl Future<Output = Result<AdminProject, ApiError>> + Send;
+
     /// `GET /api/devices`: Every device kind with its parameters, and every command.
     fn get_devices(&self, req: Req) -> impl Future<Output = Result<JsonObject, ApiError>> + Send;
 
@@ -966,6 +1160,13 @@ pub fn router<A: Api>(api: Arc<A>) -> Router {
         .route("/hooks/projects/:pid/comments/:cid/reaction", post(h_react_with_key::<A>))
         .route("/api/projects/:pid/ws", get(h_socket::<A>))
         .route("/mcp/:pid", post(h_mcp::<A>))
+        .route("/api/admin/stats", get(h_admin_stats::<A>))
+        .route("/api/admin/users", get(h_admin_list_users::<A>))
+        .route("/api/admin/users/:uid", get(h_admin_get_user::<A>))
+        .route("/api/admin/users/:uid/ban", post(h_admin_ban_user::<A>))
+        .route("/api/admin/users/:uid/unban", post(h_admin_unban_user::<A>))
+        .route("/api/admin/projects", get(h_admin_list_projects::<A>))
+        .route("/api/admin/projects/:pid/transfer", post(h_admin_transfer_project::<A>))
         .route("/api/devices", get(h_get_devices::<A>))
         .route("/api/describe", get(h_describe::<A>))
         .route("/llms.txt", get(h_llms_txt::<A>))
@@ -1620,6 +1821,102 @@ async fn h_mcp<A: Api>(State(api): State<Arc<A>>, request: Request) -> Response 
     let request = Request::from_parts(parts, body);
     let _ = req;
     api.mcp(who, params, request).await
+}
+
+async fn h_admin_stats<A: Api>(State(api): State<Arc<A>>, request: Request) -> Response {
+    let (mut parts, body) = request.into_parts();
+    let path_map = match Path::<HashMap<String, String>>::from_request_parts(&mut parts, &()).await { Ok(Path(m)) => m, Err(_) => HashMap::new() };
+    let req = Req { headers: parts.headers.clone(), uri: parts.uri.clone(), path: path_map.clone() };
+    let who = match api.authenticate(&req, &[Scheme::Admin]).await { Ok(w) => w, Err(e) => return e.into_response() };
+    let _ = body;
+    match api.admin_stats(who, req).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn h_admin_list_users<A: Api>(State(api): State<Arc<A>>, request: Request) -> Response {
+    let (mut parts, body) = request.into_parts();
+    let path_map = match Path::<HashMap<String, String>>::from_request_parts(&mut parts, &()).await { Ok(Path(m)) => m, Err(_) => HashMap::new() };
+    let req = Req { headers: parts.headers.clone(), uri: parts.uri.clone(), path: path_map.clone() };
+    let who = match api.authenticate(&req, &[Scheme::Admin]).await { Ok(w) => w, Err(e) => return e.into_response() };
+    let params: AdminListUsersParams = match Query::<AdminListUsersParams>::try_from_uri(&parts.uri) { Ok(Query(q)) => q, Err(e) => return ApiError::bad_request(format!("{}", e.body_text())).into_response() };
+    let _ = body;
+    match api.admin_list_users(who, req, params).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn h_admin_get_user<A: Api>(State(api): State<Arc<A>>, request: Request) -> Response {
+    let (mut parts, body) = request.into_parts();
+    let path_map = match Path::<HashMap<String, String>>::from_request_parts(&mut parts, &()).await { Ok(Path(m)) => m, Err(_) => HashMap::new() };
+    let req = Req { headers: parts.headers.clone(), uri: parts.uri.clone(), path: path_map.clone() };
+    let who = match api.authenticate(&req, &[Scheme::Admin]).await { Ok(w) => w, Err(e) => return e.into_response() };
+    let mut params: AdminGetUserParams = match Query::<AdminGetUserParams>::try_from_uri(&parts.uri) { Ok(Query(q)) => q, Err(e) => return ApiError::bad_request(format!("{}", e.body_text())).into_response() };
+    params.uid = path_map.get("uid").cloned().unwrap_or_default();
+    let _ = body;
+    match api.admin_get_user(who, req, params).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn h_admin_ban_user<A: Api>(State(api): State<Arc<A>>, request: Request) -> Response {
+    let (mut parts, body) = request.into_parts();
+    let path_map = match Path::<HashMap<String, String>>::from_request_parts(&mut parts, &()).await { Ok(Path(m)) => m, Err(_) => HashMap::new() };
+    let req = Req { headers: parts.headers.clone(), uri: parts.uri.clone(), path: path_map.clone() };
+    let who = match api.authenticate(&req, &[Scheme::Admin]).await { Ok(w) => w, Err(e) => return e.into_response() };
+    let mut params: AdminBanUserParams = match Query::<AdminBanUserParams>::try_from_uri(&parts.uri) { Ok(Query(q)) => q, Err(e) => return ApiError::bad_request(format!("{}", e.body_text())).into_response() };
+    params.uid = path_map.get("uid").cloned().unwrap_or_default();
+    let request = Request::from_parts(parts, body);
+    let body: Option<BanRequest> = match Bytes::from_request(request, &()).await { Ok(b) if b.iter().all(|c| c.is_ascii_whitespace()) => None, Ok(b) => match serde_json::from_slice(&b) { Ok(v) => Some(v), Err(e) => return ApiError::bad_request(format!("the request body is not valid: {e}")).into_response() }, Err(e) => return ApiError::bad_request(e.body_text()).into_response() };
+    match api.admin_ban_user(who, req, params, body).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn h_admin_unban_user<A: Api>(State(api): State<Arc<A>>, request: Request) -> Response {
+    let (mut parts, body) = request.into_parts();
+    let path_map = match Path::<HashMap<String, String>>::from_request_parts(&mut parts, &()).await { Ok(Path(m)) => m, Err(_) => HashMap::new() };
+    let req = Req { headers: parts.headers.clone(), uri: parts.uri.clone(), path: path_map.clone() };
+    let who = match api.authenticate(&req, &[Scheme::Admin]).await { Ok(w) => w, Err(e) => return e.into_response() };
+    let mut params: AdminUnbanUserParams = match Query::<AdminUnbanUserParams>::try_from_uri(&parts.uri) { Ok(Query(q)) => q, Err(e) => return ApiError::bad_request(format!("{}", e.body_text())).into_response() };
+    params.uid = path_map.get("uid").cloned().unwrap_or_default();
+    let _ = body;
+    match api.admin_unban_user(who, req, params).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn h_admin_list_projects<A: Api>(State(api): State<Arc<A>>, request: Request) -> Response {
+    let (mut parts, body) = request.into_parts();
+    let path_map = match Path::<HashMap<String, String>>::from_request_parts(&mut parts, &()).await { Ok(Path(m)) => m, Err(_) => HashMap::new() };
+    let req = Req { headers: parts.headers.clone(), uri: parts.uri.clone(), path: path_map.clone() };
+    let who = match api.authenticate(&req, &[Scheme::Admin]).await { Ok(w) => w, Err(e) => return e.into_response() };
+    let params: AdminListProjectsParams = match Query::<AdminListProjectsParams>::try_from_uri(&parts.uri) { Ok(Query(q)) => q, Err(e) => return ApiError::bad_request(format!("{}", e.body_text())).into_response() };
+    let _ = body;
+    match api.admin_list_projects(who, req, params).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn h_admin_transfer_project<A: Api>(State(api): State<Arc<A>>, request: Request) -> Response {
+    let (mut parts, body) = request.into_parts();
+    let path_map = match Path::<HashMap<String, String>>::from_request_parts(&mut parts, &()).await { Ok(Path(m)) => m, Err(_) => HashMap::new() };
+    let req = Req { headers: parts.headers.clone(), uri: parts.uri.clone(), path: path_map.clone() };
+    let who = match api.authenticate(&req, &[Scheme::Admin]).await { Ok(w) => w, Err(e) => return e.into_response() };
+    let mut params: AdminTransferProjectParams = match Query::<AdminTransferProjectParams>::try_from_uri(&parts.uri) { Ok(Query(q)) => q, Err(e) => return ApiError::bad_request(format!("{}", e.body_text())).into_response() };
+    params.pid = path_map.get("pid").cloned().unwrap_or_default();
+    let request = Request::from_parts(parts, body);
+    let body: TransferRequest = match Json::<TransferRequest>::from_request(request, &()).await { Ok(Json(b)) => b, Err(e) => return ApiError::bad_request(e.body_text()).into_response() };
+    match api.admin_transfer_project(who, req, params, body).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => e.into_response(),
+    }
 }
 
 async fn h_get_devices<A: Api>(State(api): State<Arc<A>>, request: Request) -> Response {

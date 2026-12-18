@@ -176,7 +176,7 @@ const traitMethods = ops.map((o) => {
 });
 
 // handlers
-const schemeVariant = { session: 'Scheme::Session', agent: 'Scheme::Agent' };
+const schemeVariant = { session: 'Scheme::Session', agent: 'Scheme::Agent', admin: 'Scheme::Admin' };
 const handlers = ops.map((o) => {
   const lines = [];
   lines.push(`async fn h_${o.fn}<A: Api>(State(api): State<Arc<A>>, request: Request) -> Response {`);
@@ -263,6 +263,8 @@ pub enum Scheme {
     Session,
     /// A project's agent token: \`Authorization: Bearer\` or \`?token=\`.
     Agent,
+    /// The server's admin token: \`Authorization: Bearer\`.
+    Admin,
 }
 
 /// What a typed operation sees of the request besides its parameters and body.

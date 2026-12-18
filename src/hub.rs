@@ -58,6 +58,17 @@ impl Hub {
         }
     }
 
+    /// The project's live connections (browsers and agents), 0 when it is not loaded.
+    pub fn clients(&self, id: &str) -> usize {
+        self.open.lock().unwrap().get(id).map(|(app, _)| app.clients.load(Ordering::Relaxed)).unwrap_or(0)
+    }
+
+    /// How many projects are loaded, and their live connections in all.
+    pub fn load(&self) -> (usize, usize) {
+        let open = self.open.lock().unwrap();
+        (open.len(), open.values().map(|(app, _)| app.clients.load(Ordering::Relaxed)).sum())
+    }
+
     /// Close the projects nobody has used for `idle` and that have no client connected.
     pub fn close_idle(&self, idle: Duration) -> Vec<String> {
         let mut open = self.open.lock().unwrap();

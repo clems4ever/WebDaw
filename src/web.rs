@@ -41,12 +41,28 @@ pub struct Config {
     pub public_url: String,
     /// The identity provider people sign in with; None means nobody can sign in.
     pub oauth: Option<OAuthProvider>,
+    /// The bearer token of the admin API (`/api/admin/…`); None turns that API off.
+    pub admin_token: Option<String>,
 }
+
+/// The shortest admin token the server accepts.
+pub const ADMIN_TOKEN_MIN_LEN: usize = 32;
 
 pub struct Server {
     pub cfg: Config,
     pub db: Db,
     pub hub: Hub,
+    /// Tells live connections to close: a banned user's, or agents' after a token change.
+    kicks: tokio::sync::broadcast::Sender<Kick>,
+}
+
+/// Live connections that must close now.
+#[derive(Clone, Debug)]
+enum Kick {
+    /// Every connection of this user (banned).
+    User(String),
+    /// Every agent connection to this project (its token was replaced).
+    Agents(String),
 }
 
 /// Who made a request.
@@ -55,6 +71,18 @@ pub enum Who {
     User(db::User),
     /// An agent holding the agent token of this project.
     Agent(String),
+    /// The holder of the server's admin token (admin API only).
+    Admin,
+}
+
+impl Who {
+    fn kicked_by(&self, k: &Kick) -> bool {
+        match (self, k) {
+            (Who::User(u), Kick::User(id)) => &u.id == id,
+            (Who::Agent(p), Kick::Agents(pid)) => p == pid,
+            _ => false,
+        }
+    }
 }
 
 /// A caller's standing in one project.
@@ -79,7 +107,11 @@ impl Server {
         std::fs::create_dir_all(cfg.data.join("samples"))?;
         let db = Db::open(&cfg.data.join("daw.sqlite"))?;
         let hub = Hub::new(&cfg.data, &cfg.public_url);
-        Ok(Arc::new(Server { cfg, db, hub }))
+        if cfg.admin_token.as_ref().is_some_and(|t| t.trim().len() < ADMIN_TOKEN_MIN_LEN) {
+            anyhow::bail!("the admin token must be at least {ADMIN_TOKEN_MIN_LEN} characters (e.g. `openssl rand -hex 32`)");
+        }
+        let (kicks, _) = tokio::sync::broadcast::channel(64);
+        Ok(Arc::new(Server { cfg, db, hub, kicks }))
     }
 
     fn secure(&self) -> bool {
@@ -93,7 +125,7 @@ impl Server {
     fn user<'a>(&self, who: &'a Who) -> Result<&'a db::User, ApiError> {
         match who {
             Who::User(u) => Ok(u),
-            Who::Agent(_) => Err(ApiError::forbidden("this needs a signed-in person, not an agent token")),
+            Who::Agent(_) | Who::Admin => Err(ApiError::forbidden("this needs a signed-in person, not an agent token")),
         }
     }
 
@@ -111,7 +143,7 @@ impl Server {
                 let row = self.db.project_by_id(pid).map_err(ie)?.ok_or_else(missing)?;
                 Ok(Access { row, owner: false, actor: actor_of(headers, body_actor, "agent"), user: None })
             }
-            Who::Agent(_) => Err(missing()),
+            Who::Agent(_) | Who::Admin => Err(missing()),
         }
     }
 
@@ -133,7 +165,7 @@ impl Server {
             Some(app) => Some((*app.project()).clone()),
             None => std::fs::read_to_string(dir.join("project.json")).ok().and_then(|s| serde_json::from_str::<crate::model::Project>(&s).ok()),
         };
-        let updated = std::fs::metadata(dir.join("project.json")).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(row.created);
+        let updated = song_updated(&dir, row.created);
         let bar = |p: &crate::model::Project| (crate::time::PPQ * 4 / p.time_sig[1].max(1) as i64 * p.time_sig[0] as i64).max(1);
         ProjectInfo {
             id: row.id.clone(),
@@ -437,6 +469,15 @@ impl Api for Server {
                 }
             }
         }
+        if schemes.contains(&Scheme::Admin) {
+            let Some(expected) = self.cfg.admin_token.as_deref() else {
+                return Err(ApiError::unauthorized("the admin API is off: start the server with an admin token ($DAW_ADMIN_TOKEN or $DAW_ADMIN_TOKEN_FILE)"));
+            };
+            if bearer(&req.headers).is_some_and(|t| auth::same_secret(t.trim(), expected.trim())) {
+                return Ok(Who::Admin);
+            }
+            return Err(ApiError::unauthorized("send the server's admin token: \"Authorization: Bearer <token>\""));
+        }
         if schemes.contains(&Scheme::Agent) {
             let given = bearer(&req.headers).or_else(|| query_param(&req.uri, "token"));
             if let (Some(t), Some(pid)) = (given, req.path.get("pid")) {
@@ -496,6 +537,11 @@ impl Api for Server {
             Ok(u) => u,
             Err(e) => return fail(&e.to_string()),
         };
+        match self.db.is_banned(&user.id) {
+            Ok(false) => {}
+            Ok(true) => return fail("This account has been suspended."),
+            Err(e) => return fail(&e.to_string()),
+        }
         match self.db.new_session(&user.id) {
             Ok(token) => redirect(&auth::safe_next(next), &[clear.clone(), auth::set_cookie(SESSION_COOKIE, &token, auth::SESSION_COOKIE_MAX_AGE, "/", self.secure())]),
             Err(e) => fail(&e.to_string()),
@@ -646,7 +692,9 @@ impl Api for Server {
     async fn rotate_agent_token(&self, who: Who, req: Req, params: RotateAgentTokenParams) -> Result<AgentToken, ApiError> {
         let a = self.access(&who, &params.pid, &req.headers, None)?;
         self.owner_only(&a, "replace the agent token")?;
-        Ok(AgentToken { token: self.hub.new_agent_token(&params.pid).map_err(ie)? })
+        let token = self.hub.new_agent_token(&params.pid).map_err(ie)?;
+        let _ = self.kicks.send(Kick::Agents(params.pid.clone()));
+        Ok(AgentToken { token })
     }
 
     async fn use_sample(&self, who: Who, req: Req, params: UseSampleParams, body: SampleUse) -> Result<FilePath, ApiError> {
@@ -1036,8 +1084,9 @@ impl Api for Server {
             Ok(a) => a,
             Err(e) => return e.into_response(),
         };
+        let kicks = self.kicks.subscribe();
         match WebSocketUpgrade::from_request(request, &()).await {
-            Ok(ws) => ws.on_upgrade(move |socket| ws_session(app, socket)),
+            Ok(ws) => ws.on_upgrade(move |socket| ws_session(app, socket, who, kicks)),
             Err(e) => e.into_response(),
         }
     }
@@ -1103,6 +1152,106 @@ impl Api for Server {
     async fn openapi_json(&self, _request: Request) -> Response {
         ([(header::CONTENT_TYPE, "application/json"), (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")], OPENAPI_JSON).into_response()
     }
+
+    // ------------------------------------------------------------- admin
+
+    async fn admin_stats(&self, _who: Who, _req: Req) -> Result<AdminStats, ApiError> {
+        let t = self.db.admin_totals(db::now()).map_err(ie)?;
+        let (open, clients) = self.hub.load();
+        Ok(AdminStats {
+            users: t.users,
+            banned_users: t.banned_users,
+            active_users_7d: t.active_users_7d,
+            active_users_30d: t.active_users_30d,
+            new_users_30d: t.new_users_30d,
+            projects: t.projects,
+            new_projects_30d: t.new_projects_30d,
+            open_projects: open as i64,
+            clients: clients as i64,
+            samples_bytes: t.samples_bytes,
+        })
+    }
+
+    async fn admin_list_users(&self, _who: Who, _req: Req, params: AdminListUsersParams) -> Result<AdminUserList, ApiError> {
+        let (offset, limit) = page(params.offset, params.limit);
+        let (total, rows) = self.db.admin_users(params.q.as_deref().unwrap_or("").trim(), params.banned, offset, limit).map_err(ie)?;
+        Ok(AdminUserList { total, users: rows.iter().map(admin_user_out).collect() })
+    }
+
+    async fn admin_get_user(&self, _who: Who, _req: Req, params: AdminGetUserParams) -> Result<AdminUserDetail, ApiError> {
+        let user = self.admin_user(&params.uid)?;
+        let rows = self.db.admin_projects_of(&params.uid).map_err(ie)?;
+        let projects = tokio::task::block_in_place(|| rows.iter().map(|(p, role)| self.admin_project_out(p, Some(role.clone()))).collect());
+        Ok(AdminUserDetail { user, projects })
+    }
+
+    async fn admin_ban_user(&self, _who: Who, _req: Req, params: AdminBanUserParams, body: Option<BanRequest>) -> Result<AdminUser, ApiError> {
+        let body = body.unwrap_or(BanRequest { reason: None, by: None, rotate_agent_tokens: None });
+        let clean = |s: Option<String>, max: usize| s.map(|s| s.trim().chars().filter(|c| !c.is_control()).take(max).collect::<String>()).filter(|s| !s.is_empty());
+        let (reason, by) = (clean(body.reason, 500), clean(body.by, 200));
+        let uid = params.uid;
+        if !self.db.ban(&uid, reason.as_deref(), by.as_deref()).map_err(ie)? {
+            return Err(no_user(&uid));
+        }
+        // sessions are gone (no new request gets through); now the connections already open
+        let _ = self.kicks.send(Kick::User(uid.clone()));
+        let mut rotated = 0;
+        if body.rotate_agent_tokens.unwrap_or(true) {
+            for (p, _) in self.db.admin_projects_of(&uid).map_err(ie)? {
+                match self.hub.new_agent_token(&p.id) {
+                    Ok(_) => {
+                        let _ = self.kicks.send(Kick::Agents(p.id.clone()));
+                        rotated += 1;
+                    }
+                    Err(e) => eprintln!("admin: could not replace the agent token of project {}: {e}", p.id),
+                }
+            }
+        }
+        println!("admin: banned user {uid} (by {}; reason: {}; {rotated} agent tokens replaced)", by.as_deref().unwrap_or("?"), reason.as_deref().unwrap_or("-"));
+        self.admin_user(&uid)
+    }
+
+    async fn admin_unban_user(&self, _who: Who, _req: Req, params: AdminUnbanUserParams) -> Result<AdminUser, ApiError> {
+        if !self.db.unban(&params.uid).map_err(ie)? {
+            return Err(no_user(&params.uid));
+        }
+        println!("admin: lifted the ban of user {}", params.uid);
+        self.admin_user(&params.uid)
+    }
+
+    async fn admin_list_projects(&self, _who: Who, _req: Req, params: AdminListProjectsParams) -> Result<AdminProjectList, ApiError> {
+        let (offset, limit) = page(params.offset, params.limit);
+        let (total, rows) = self.db.admin_projects(params.q.as_deref().unwrap_or("").trim(), offset, limit).map_err(ie)?;
+        let projects = tokio::task::block_in_place(|| rows.iter().map(|p| self.admin_project_out(p, None)).collect());
+        Ok(AdminProjectList { total, projects })
+    }
+
+    async fn admin_transfer_project(&self, _who: Who, _req: Req, params: AdminTransferProjectParams, body: TransferRequest) -> Result<AdminProject, ApiError> {
+        let pid = params.pid;
+        let row = self.db.admin_project(&pid).map_err(ie)?.ok_or_else(|| ApiError::not_found(format!("no project \"{pid}\"")))?;
+        let to = body.to.trim();
+        let user = if to.contains('@') {
+            match db::normalize_email(to) {
+                Some(e) => self.db.user_by_email(&e).map_err(ie)?,
+                None => None,
+            }
+        } else {
+            self.db.user(to).map_err(ie)?
+        };
+        let user = user.ok_or_else(|| ApiError::bad_request(format!("no user \"{to}\": give the id or email of someone who has signed in")))?;
+        if user.id != row.owner.id {
+            if self.db.is_banned(&user.id).map_err(ie)? {
+                return Err(ApiError::bad_request(format!("{} is banned: lift the ban first", user.email)));
+            }
+            if self.db.role_in(&pid, &user.id).map_err(ie)?.is_none() {
+                self.db.add_member(&pid, &user.id, "editor").map_err(ie)?;
+            }
+            self.db.transfer(&pid, &row.owner.id, &user.id).map_err(ie)?;
+            println!("admin: project {pid} handed from {} to {}", row.owner.email, user.email);
+        }
+        let row = self.db.admin_project(&pid).map_err(ie)?.ok_or_else(|| ApiError::not_found(format!("no project \"{pid}\"")))?;
+        Ok(self.admin_project_out(&row, None))
+    }
 }
 
 fn llms_txt() -> String {
@@ -1122,12 +1271,84 @@ fn llms_txt() -> String {
     s
 }
 
+// ------------------------------------------------------------------- admin
+
+/// Offset and limit of a page: from 0, 50 by default, at most 200.
+fn page(offset: Option<i64>, limit: Option<i64>) -> (i64, i64) {
+    (offset.unwrap_or(0).max(0), limit.unwrap_or(50).clamp(1, 200))
+}
+
+fn no_user(id: &str) -> ApiError {
+    ApiError::not_found(format!("no user \"{id}\""))
+}
+
+fn admin_user_out(r: &db::AdminUserRow) -> AdminUser {
+    AdminUser {
+        id: r.user.id.clone(),
+        email: r.user.email.clone(),
+        name: r.user.name.clone(),
+        picture: r.user.picture.clone(),
+        created: r.created,
+        last_seen: r.last_seen,
+        projects_owned: r.projects_owned,
+        projects_shared: r.projects_shared,
+        samples: r.samples,
+        samples_bytes: r.samples_bytes,
+        banned: r.banned_at.is_some(),
+        banned_at: r.banned_at,
+        ban_reason: r.ban_reason.clone(),
+        banned_by: r.banned_by.clone(),
+    }
+}
+
+/// Bytes used by a folder and everything in it (links are not followed).
+fn dir_size(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    entries
+        .flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => dir_size(&e.path()),
+            Ok(t) if t.is_file() => e.metadata().map(|m| m.len()).unwrap_or(0),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// When the song in this folder last changed (its `project.json`), else `fallback`.
+fn song_updated(dir: &Path, fallback: i64) -> i64 {
+    std::fs::metadata(dir.join("project.json")).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(fallback)
+}
+
+impl Server {
+    fn admin_user(&self, id: &str) -> Result<AdminUser, ApiError> {
+        self.db.admin_user(id).map_err(ie)?.map(|r| admin_user_out(&r)).ok_or_else(|| no_user(id))
+    }
+
+    /// Reads the project's folder (its size): call outside the async workers for many.
+    fn admin_project_out(&self, p: &db::AdminProjectRow, role: Option<String>) -> AdminProject {
+        let dir = self.hub.dir(&p.id);
+        AdminProject {
+            id: p.id.clone(),
+            name: p.name.clone(),
+            owner: user_out(&p.owner),
+            owner_banned: p.owner_banned,
+            role,
+            members: p.members,
+            created: p.created,
+            updated: song_updated(&dir, p.created),
+            bytes: dir_size(&dir) as i64,
+            open: self.hub.is_open(&p.id),
+            clients: self.hub.clients(&p.id) as i64,
+        }
+    }
+}
+
 // --------------------------------------------------------------- websocket
 
 /// How often a quiet WebSocket is pinged.
 const WS_PING_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
-async fn ws_session(app: Arc<App>, socket: WebSocket) {
+async fn ws_session(app: Arc<App>, socket: WebSocket, who: Who, mut kicks: tokio::sync::broadcast::Receiver<Kick>) {
     app.clients.fetch_add(1, Ordering::Relaxed);
     let (mut tx, mut rx) = socket.split();
     let mut events = app.events.subscribe();
@@ -1209,6 +1430,16 @@ async fn ws_session(app: Arc<App>, socket: WebSocket) {
                     }
                     Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
                     _ => {}
+                },
+                kick = kicks.recv() => match kick {
+                    Ok(k) if who.kicked_by(&k) => {
+                        // 4401: this connection's credentials are no longer valid
+                        let frame = axum::extract::ws::CloseFrame { code: 4401, reason: "access revoked".into() };
+                        let _ = tx.send(Message::Close(Some(frame))).await;
+                        break;
+                    }
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(_) => break,
                 },
             }
         }

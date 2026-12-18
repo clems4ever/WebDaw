@@ -123,6 +123,30 @@ To bring an existing song in:
 `docker compose exec daw daw import /path/in/container --owner you@example.com` (copy the folder
 into the `daw-data` volume first). Build the image yourself with `docker build -t webdaw .`.
 
+## Admin API
+
+For whoever runs the server: every user and project, and suspending accounts. It is off unless
+the server is given an admin token of at least 32 characters (`--admin-token`, `$DAW_ADMIN_TOKEN`,
+or a file: `--admin-token-file`, `$DAW_ADMIN_TOKEN_FILE`, e.g. a Docker secret), sent as
+`Authorization: Bearer <token>`. Generate one with `openssl rand -hex 32`, and keep `/api/admin/`
+off the public internet where you can (call it over a private network).
+
+| | |
+|---|---|
+| `GET /api/admin/stats` | users, active users (7 and 30 days), projects, open projects, live connections, storage |
+| `GET /api/admin/users?q=&banned=&offset=&limit=` | users with their project counts, samples, last seen and ban |
+| `GET /api/admin/users/{uid}` | a user and the projects they own or edit |
+| `POST /api/admin/users/{uid}/ban` | `{"reason", "by", "rotate_agent_tokens"}`: suspend the account |
+| `POST /api/admin/users/{uid}/unban` | lift the ban |
+| `GET /api/admin/projects?q=&offset=&limit=` | projects with owner, contributors, disk use and live connections |
+| `POST /api/admin/projects/{pid}/transfer` | `{"to": id or email}`: hand a project to someone else |
+
+A ban takes effect at once: the user's sessions end, their open connections close, they cannot
+sign in again, and (unless `rotate_agent_tokens` is false) the agent tokens of every project they
+own or edit are replaced, closing those agents' connections too (contributors fetch the new token
+from the Agents tab). Their projects stay usable by the other contributors; an admin can hand them
+over with `transfer`. The whole API is described with the rest in `api/openapi.yaml`.
+
 ## Connect an agent
 
 Every project has an agent token, shown in its Agents tab (the owner can replace it). For

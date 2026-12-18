@@ -15,6 +15,7 @@ use std::time::Duration;
 
 const CLIENT_ID: &str = "test-client";
 const CLIENT_SECRET: &str = "test-secret";
+const ADMIN_TOKEN: &str = "test-admin-token-0123456789abcdef0123456789";
 
 struct Env {
     rt: tokio::runtime::Runtime,
@@ -121,7 +122,7 @@ fn start(users: Vec<FakeUser>) -> Env {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", l.local_addr().unwrap());
         let oauth = OAuthProvider { client_id: CLIENT_ID.into(), client_secret: CLIENT_SECRET.into(), auth_url: format!("{fake}/o/oauth2/v2/auth"), token_url: format!("{fake}/token"), userinfo_url: format!("{fake}/v1/userinfo") };
-        let server = Server::open(Config { data: data.clone(), web: web_dir(), public_url: url.clone(), oauth: Some(oauth) }).unwrap();
+        let server = Server::open(Config { data: data.clone(), web: web_dir(), public_url: url.clone(), oauth: Some(oauth), admin_token: Some(ADMIN_TOKEN.into()) }).unwrap();
         let router = web::router(server.clone());
         tokio::spawn(async move { axum::serve(l, router).await.unwrap() });
         (url, server)
@@ -280,7 +281,7 @@ fn signing_in_needs_a_configured_provider() {
     let url = rt.block_on(async {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", l.local_addr().unwrap());
-        let server = Server::open(Config { data, web: web_dir(), public_url: url.clone(), oauth: None }).unwrap();
+        let server = Server::open(Config { data, web: web_dir(), public_url: url.clone(), oauth: None, admin_token: None }).unwrap();
         tokio::spawn(async move { axum::serve(l, web::router(server)).await.unwrap() });
         url
     });
@@ -288,6 +289,10 @@ fn signing_in_needs_a_configured_provider() {
     assert_eq!(send("GET", &format!("{url}/auth/google/login"), None, &[], None, "").status, 404);
     let r = send("GET", &format!("{url}/auth/google/callback?code=x&state=y"), None, &[], None, "");
     assert!(r.header("location").unwrap().starts_with("/?auth_error="));
+    // without an admin token, the admin API is off
+    let r = send("GET", &format!("{url}/api/admin/stats"), None, &[("Authorization", "Bearer anything-at-all-anything-at-all-anything")], None, "");
+    assert_eq!(r.status, 401);
+    assert!(r.json()["error"].as_str().unwrap().contains("admin API is off"));
 }
 
 // -------------------------------------------------------------------- projects
@@ -719,4 +724,229 @@ fn idle_projects_close_and_reopen() {
     hub.close_idle(Duration::ZERO);
     assert_eq!(ada.get(&format!("/api/projects/{id}/state")).json()["project"]["tempo"], 97.0);
     assert_eq!(ada.get(&format!("/api/projects/{id}")).json()["tempo"], 97.0);
+}
+
+// ----------------------------------------------------------------------- admin
+
+/// A request to the admin API with `token` (None: no credentials).
+fn admin(env: &Env, method: &str, path: &str, token: Option<&str>, body: Option<Value>) -> Resp {
+    let auth = token.map(|t| format!("Bearer {t}"));
+    let headers: Vec<(&str, &str)> = auth.as_deref().map(|a| vec![("Authorization", a)]).unwrap_or_default();
+    let body = body.map(|b| b.to_string());
+    send(method, &format!("{}{path}", env.url), None, &headers, body.as_deref().map(str::as_bytes), "application/json")
+}
+
+/// Wait for the server to close a WebSocket; returns the close code.
+async fn closed_with<S>(ws: &mut S) -> Option<u16>
+where
+    S: futures_util::Stream<Item = Result<tokio_tungstenite::tungstenite::Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+{
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::Message;
+    loop {
+        match tokio::time::timeout(Duration::from_secs(10), ws.next()).await {
+            Ok(Some(Ok(Message::Close(frame)))) => return frame.map(|f| u16::from(f.code)),
+            Ok(Some(Ok(_))) => continue,
+            Ok(Some(Err(_))) | Ok(None) => return None,
+            Err(_) => panic!("the server did not close the connection"),
+        }
+    }
+}
+
+#[test]
+fn the_admin_api_needs_its_token() {
+    let env = start(vec![]);
+    let ada = env.sign_in("ada@example.com");
+    for (method, path) in [("GET", "/api/admin/stats"), ("GET", "/api/admin/users"), ("POST", "/api/admin/users/x/ban")] {
+        assert_eq!(admin(&env, method, path, None, None).status, 401, "{method} {path}");
+        assert_eq!(admin(&env, method, path, Some("wrong"), None).status, 401, "{method} {path}");
+        // a session or an agent token is not an admin token
+        assert_eq!(send(method, &format!("{}{path}", env.url), ada.cookie.as_deref(), &[], None, "").status, 401);
+    }
+    let id = new_project(&ada, "Mine");
+    let agent_token = ada.get(&format!("/api/projects/{id}/agent-token")).json()["token"].as_str().unwrap().to_string();
+    assert_eq!(admin(&env, "GET", "/api/admin/users", Some(&agent_token), None).status, 401);
+    // and the admin token opens nothing else
+    assert_eq!(send("GET", &format!("{}/api/projects/{id}/state", env.url), None, &[("Authorization", &format!("Bearer {ADMIN_TOKEN}"))], None, "").status, 401);
+    assert_eq!(admin(&env, "GET", "/api/admin/stats", Some(ADMIN_TOKEN), None).status, 200);
+    // too short a token is refused at start
+    let short = Server::open(Config { data: env.data.join("other"), web: web_dir(), public_url: env.url.clone(), oauth: None, admin_token: Some("short".into()) });
+    assert!(short.err().unwrap().to_string().contains("at least 32"));
+}
+
+#[test]
+fn admins_see_users_and_projects() {
+    let env = start(vec![FakeUser::new("Ada Lovelace", "ada@example.com"), FakeUser::new("Bob", "bob@example.com")]);
+    let ada = env.sign_in("ada@example.com");
+    let bob = env.sign_in("bob@example.com");
+    let id = new_project(&ada, "Shared");
+    new_project(&ada, "Solo");
+    assert_eq!(ada.post(&format!("/api/projects/{id}/members"), json!({"email": "bob@example.com"})).status, 201);
+    assert_eq!(bob.bytes("/api/samples?name=kick.wav", &wav(0.1)).status, 201);
+    ada.post(&format!("/api/projects/{id}/commands"), json!({"commands": [{"cmd": "set_project", "tempo": 99}]}));
+    let t = Some(ADMIN_TOKEN);
+
+    let stats = admin(&env, "GET", "/api/admin/stats", t, None).json();
+    assert_eq!((stats["users"].as_i64(), stats["projects"].as_i64(), stats["banned_users"].as_i64()), (Some(2), Some(2), Some(0)));
+    assert_eq!(stats["active_users_7d"], 2);
+    assert_eq!(stats["open_projects"], 1);
+    assert!(stats["samples_bytes"].as_i64().unwrap() > 1000);
+
+    let list = admin(&env, "GET", "/api/admin/users", t, None).json();
+    assert_eq!(list["total"], 2);
+    let row = |email: &str| list["users"].as_array().unwrap().iter().find(|u| u["email"] == email).unwrap().clone();
+    assert_eq!((row("ada@example.com")["projects_owned"].as_i64(), row("ada@example.com")["projects_shared"].as_i64()), (Some(2), Some(0)));
+    assert_eq!((row("bob@example.com")["projects_owned"].as_i64(), row("bob@example.com")["projects_shared"].as_i64(), row("bob@example.com")["samples"].as_i64()), (Some(0), Some(1), Some(1)));
+    assert_eq!(row("bob@example.com")["banned"], false);
+    assert!(row("bob@example.com")["last_seen"].as_i64().is_some());
+    let found = admin(&env, "GET", "/api/admin/users?q=LOVE&limit=10", t, None).json();
+    assert_eq!((found["total"].as_i64(), found["users"][0]["email"].as_str()), (Some(1), Some("ada@example.com")));
+    let paged = admin(&env, "GET", "/api/admin/users?offset=1&limit=1", t, None).json();
+    assert_eq!((paged["total"].as_i64(), paged["users"].as_array().unwrap().len()), (Some(2), 1));
+
+    let bob_id = row("bob@example.com")["id"].as_str().unwrap().to_string();
+    let detail = admin(&env, "GET", &format!("/api/admin/users/{bob_id}"), t, None).json();
+    assert_eq!(detail["user"]["email"], "bob@example.com");
+    assert_eq!(detail["projects"].as_array().unwrap().len(), 1);
+    assert_eq!((detail["projects"][0]["id"].as_str(), detail["projects"][0]["role"].as_str()), (Some(id.as_str()), Some("editor")));
+    assert_eq!(admin(&env, "GET", "/api/admin/users/nobody", t, None).status, 404);
+
+    let projects = admin(&env, "GET", "/api/admin/projects", t, None).json();
+    assert_eq!(projects["total"], 2);
+    let shared = projects["projects"].as_array().unwrap().iter().find(|p| p["id"] == id.as_str()).unwrap();
+    assert_eq!((shared["members"].as_i64(), shared["owner"]["email"].as_str(), shared["open"].as_bool()), (Some(2), Some("ada@example.com"), Some(true)));
+    assert!(shared["bytes"].as_i64().unwrap() > 0, "{shared}");
+    assert_eq!(admin(&env, "GET", "/api/admin/projects?q=solo", t, None).json()["projects"][0]["name"], "Solo");
+}
+
+#[test]
+fn banning_a_user() {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let env = start(vec![FakeUser::new("Ada Lovelace", "ada@example.com"), FakeUser::new("Bob", "bob@example.com")]);
+    let ada = env.sign_in("ada@example.com");
+    let bob = env.sign_in("bob@example.com");
+    let bob_web = env.sign_in("bob@example.com"); // a second browser
+    let shared = new_project(&ada, "Shared");
+    let bobs = new_project(&bob, "Bob's own");
+    assert_eq!(ada.post(&format!("/api/projects/{shared}/members"), json!({"email": "bob@example.com"})).status, 201);
+    // Bob kept the agent tokens of both projects
+    let token_of = |c: &Client, p: &str| c.get(&format!("/api/projects/{p}/agent-token")).json()["token"].as_str().unwrap().to_string();
+    let (shared_token, own_token) = (token_of(&bob, &shared), token_of(&bob, &bobs));
+    let bob_id = bob.get("/api/me").json()["id"].as_str().unwrap().to_string();
+    let t = Some(ADMIN_TOKEN);
+
+    // live connections: Bob in the browser, Bob's agent, and Ada
+    let ws_url = |p: &str| format!("{}/api/projects/{p}/ws", env.url.replace("http://", "ws://"));
+    let with_cookie = |url: String, cookie: &str| {
+        let mut req = url.into_client_request().unwrap();
+        req.headers_mut().insert("Cookie", cookie.parse().unwrap());
+        req
+    };
+    let (bob_req, ada_req) = (with_cookie(ws_url(&shared), bob.cookie.as_deref().unwrap()), with_cookie(ws_url(&shared), ada.cookie.as_deref().unwrap()));
+    let agent_url = format!("{}?token={shared_token}", ws_url(&shared));
+    let (mut bob_ws, mut agent_ws, mut ada_ws) = env.rt.block_on(async {
+        let (b, _) = tokio_tungstenite::connect_async(bob_req).await.unwrap();
+        let (g, _) = tokio_tungstenite::connect_async(agent_url.as_str()).await.unwrap();
+        let (a, _) = tokio_tungstenite::connect_async(ada_req).await.unwrap();
+        (b, g, a)
+    });
+
+    let r = admin(&env, "POST", &format!("/api/admin/users/{bob_id}/ban"), t, Some(json!({"reason": "spam", "by": "root@example.com"})));
+    assert_eq!(r.status, 200, "{}", r.body);
+    let u = r.json();
+    assert_eq!((u["banned"].as_bool(), u["ban_reason"].as_str(), u["banned_by"].as_str()), (Some(true), Some("spam"), Some("root@example.com")));
+    assert!(u["banned_at"].as_i64().is_some());
+
+    // every session ends, at once
+    assert_eq!(bob.get("/api/me").status, 401);
+    assert_eq!(bob_web.get("/api/projects").status, 401);
+    // connections close: Bob's and the agents' of his projects; Ada's stays
+    env.rt.block_on(async {
+        assert_eq!(closed_with(&mut bob_ws).await, Some(4401));
+        assert_eq!(closed_with(&mut agent_ws).await, Some(4401));
+        use futures_util::StreamExt;
+        let quiet = tokio::time::timeout(Duration::from_millis(500), async {
+            loop {
+                match ada_ws.next().await {
+                    Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_))) | None | Some(Err(_)) => return,
+                    _ => {}
+                }
+            }
+        })
+        .await;
+        assert!(quiet.is_err(), "Ada's connection was closed too");
+    });
+    // the agent tokens he knew no longer work
+    for (p, tok) in [(&shared, &shared_token), (&bobs, &own_token)] {
+        assert_eq!(send("GET", &format!("{}/api/projects/{p}/state?token={tok}", env.url), None, &[], None, "").status, 401);
+    }
+    // Ada keeps working on the shared project, with its new token
+    assert_eq!(ada.get(&format!("/api/projects/{shared}/state")).status, 200);
+    let fresh = token_of(&ada, &shared);
+    assert_ne!(fresh, shared_token);
+    assert_eq!(send("GET", &format!("{}/api/projects/{shared}/state?token={fresh}", env.url), None, &[], None, "").status, 200);
+
+    // signing in again is refused
+    let (consent, oauth) = env.begin("/");
+    let back = env.choose(&consent, "bob@example.com", None);
+    let r = send("GET", back.header("location").unwrap(), Some(&oauth), &[], None, "");
+    assert_eq!(r.status, 302);
+    assert!(r.header("location").unwrap().starts_with("/?auth_error="), "{:?}", r.header("location"));
+    assert!(daw::auth::decode(r.header("location").unwrap()).contains("suspended"));
+    assert!(r.cookie("daw_session").is_none());
+
+    // the admin sees it
+    assert_eq!(admin(&env, "GET", "/api/admin/stats", t, None).json()["banned_users"], 1);
+    let banned = admin(&env, "GET", "/api/admin/users?banned=true", t, None).json();
+    assert_eq!((banned["total"].as_i64(), banned["users"][0]["id"].as_str()), (Some(1), Some(bob_id.as_str())));
+    assert_eq!(admin(&env, "GET", "/api/admin/users?banned=false", t, None).json()["users"][0]["email"], "ada@example.com");
+    let own = admin(&env, "GET", "/api/admin/projects?q=bob", t, None).json();
+    assert_eq!(own["projects"][0]["owner_banned"], true);
+    // a banned user is not handed projects
+    let r = admin(&env, "POST", &format!("/api/admin/projects/{shared}/transfer"), t, Some(json!({"to": "bob@example.com"})));
+    assert_eq!(r.status, 400, "{}", r.body);
+    assert_eq!(admin(&env, "POST", "/api/admin/users/nobody/ban", t, None).status, 404);
+
+    // lifting the ban
+    let r = admin(&env, "POST", &format!("/api/admin/users/{bob_id}/unban"), t, None);
+    assert_eq!((r.status, r.json()["banned"].as_bool()), (200, Some(false)));
+    let bob = env.sign_in("bob@example.com");
+    assert_eq!(bob.get("/api/projects").json().as_array().unwrap().len(), 2);
+    assert_eq!(admin(&env, "POST", "/api/admin/users/nobody/unban", t, None).status, 404);
+}
+
+#[test]
+fn banning_without_replacing_agent_tokens() {
+    let env = start(vec![FakeUser::new("Bob", "bob@example.com")]);
+    let bob = env.sign_in("bob@example.com");
+    let id = new_project(&bob, "Keep");
+    let token = bob.get(&format!("/api/projects/{id}/agent-token")).json()["token"].as_str().unwrap().to_string();
+    let bob_id = bob.get("/api/me").json()["id"].as_str().unwrap().to_string();
+    let r = admin(&env, "POST", &format!("/api/admin/users/{bob_id}/ban"), Some(ADMIN_TOKEN), Some(json!({"rotate_agent_tokens": false})));
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(bob.get("/api/me").status, 401);
+    assert_eq!(send("GET", &format!("{}/api/projects/{id}/state?token={token}", env.url), None, &[], None, "").status, 200);
+}
+
+#[test]
+fn admins_hand_projects_over() {
+    let env = start(vec![FakeUser::new("Ada Lovelace", "ada@example.com"), FakeUser::new("Carol", "carol@example.com")]);
+    let ada = env.sign_in("ada@example.com");
+    let carol = env.sign_in("carol@example.com");
+    let id = new_project(&ada, "Orphan");
+    let t = Some(ADMIN_TOKEN);
+    let transfer = |to: &str| admin(&env, "POST", &format!("/api/admin/projects/{id}/transfer"), t, Some(json!({"to": to})));
+    assert_eq!(transfer("nobody@example.com").status, 400);
+    assert_eq!(transfer("not-an-id").status, 400);
+    assert_eq!(admin(&env, "POST", "/api/admin/projects/nope/transfer", t, Some(json!({"to": "carol@example.com"}))).status, 404);
+    // Carol was not a contributor: she becomes the owner, Ada an editor
+    let r = transfer("Carol@Example.com");
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["owner"]["email"], "carol@example.com");
+    assert_eq!(carol.get(&format!("/api/projects/{id}")).json()["role"], "owner");
+    assert_eq!(ada.get(&format!("/api/projects/{id}")).json()["role"], "editor");
+    // by id, back to Ada; to the owner: nothing changes
+    let ada_id = ada.get("/api/me").json()["id"].as_str().unwrap().to_string();
+    assert_eq!(transfer(&ada_id).json()["owner"]["email"], "ada@example.com");
+    assert_eq!(transfer(&ada_id).json()["members"], 2);
 }

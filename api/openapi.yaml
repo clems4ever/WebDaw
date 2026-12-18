@@ -29,6 +29,11 @@ tags:
     description: Reading and editing one project's song (the editor and agents use these).
   - name: docs
     description: Documentation for people and agents.
+  - name: admin
+    description: |
+      Running the server: every user and project, and suspending accounts. Off unless the server
+      is started with an admin token (`DAW_ADMIN_TOKEN` or `DAW_ADMIN_TOKEN_FILE`); keep it off
+      the public internet where possible.
 
 components:
   securitySchemes:
@@ -41,6 +46,10 @@ components:
       type: http
       scheme: bearer
       description: A project's agent token (Agents tab). Also accepted as `?token=`.
+    admin:
+      type: http
+      scheme: bearer
+      description: The server's admin token (`DAW_ADMIN_TOKEN`); the admin API is off without one.
 
   parameters:
     ProjectId:
@@ -63,6 +72,26 @@ components:
       in: path
       required: true
       schema: { type: string }
+    UserId:
+      name: uid
+      in: path
+      required: true
+      schema: { type: string }
+    Search:
+      name: q
+      in: query
+      description: Only entries whose name or email contain this text (any case).
+      schema: { type: string }
+    Offset:
+      name: offset
+      in: query
+      description: Entries to skip (default 0).
+      schema: { type: integer }
+    Limit:
+      name: limit
+      in: query
+      description: At most this many entries (default 50, at most 200).
+      schema: { type: integer }
 
   responses:
     Error:
@@ -335,6 +364,94 @@ components:
 
     Json:
       description: Any JSON value.
+
+    AdminUser:
+      type: object
+      required: [ id, email, name, created, projects_owned, projects_shared, samples, samples_bytes, banned ]
+      properties:
+        id: { type: string }
+        email: { type: string }
+        name: { type: string }
+        picture: { type: [ string, 'null' ] }
+        created: { type: integer, description: Unix seconds of the first sign-in (or import). }
+        last_seen: { type: [ integer, 'null' ], description: 'Unix seconds of the last sign-in or use of the app (to the day); null if never signed in.' }
+        projects_owned: { type: integer }
+        projects_shared: { type: integer, description: Projects of others this user edits. }
+        samples: { type: integer, description: Samples in the user's library. }
+        samples_bytes: { type: integer }
+        banned: { type: boolean }
+        banned_at: { type: [ integer, 'null' ], description: Unix seconds. }
+        ban_reason: { type: [ string, 'null' ] }
+        banned_by: { type: [ string, 'null' ] }
+
+    AdminUserList:
+      type: object
+      required: [ total, users ]
+      properties:
+        total: { type: integer, description: 'Users matching the search, across all pages.' }
+        users: { type: array, items: { $ref: '#/components/schemas/AdminUser' } }
+
+    AdminProject:
+      type: object
+      required: [ id, name, owner, owner_banned, members, created, updated, bytes, open, clients ]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        owner: { $ref: '#/components/schemas/User' }
+        owner_banned: { type: boolean }
+        role: { type: [ string, 'null' ], description: "The user's role, when listed for a user (owner or editor)." }
+        members: { type: integer, description: 'Contributors, the owner included.' }
+        created: { type: integer, description: Unix seconds. }
+        updated: { type: integer, description: Unix seconds of the last change to the song. }
+        bytes: { type: integer, description: "Disk used by the project's folder (song, audio, renders)." }
+        open: { type: boolean, description: Loaded in memory now. }
+        clients: { type: integer, description: Live connections (browsers and agents) now. }
+
+    AdminProjectList:
+      type: object
+      required: [ total, projects ]
+      properties:
+        total: { type: integer }
+        projects: { type: array, items: { $ref: '#/components/schemas/AdminProject' } }
+
+    AdminUserDetail:
+      type: object
+      required: [ user, projects ]
+      properties:
+        user: { $ref: '#/components/schemas/AdminUser' }
+        projects: { type: array, items: { $ref: '#/components/schemas/AdminProject' } }
+
+    AdminStats:
+      type: object
+      required: [ users, banned_users, active_users_7d, active_users_30d, new_users_30d, projects, new_projects_30d, open_projects, clients, samples_bytes ]
+      properties:
+        users: { type: integer }
+        banned_users: { type: integer }
+        active_users_7d: { type: integer, description: Users seen in the last 7 days. }
+        active_users_30d: { type: integer }
+        new_users_30d: { type: integer }
+        projects: { type: integer }
+        new_projects_30d: { type: integer }
+        open_projects: { type: integer, description: Projects loaded in memory now. }
+        clients: { type: integer, description: "Live connections now, all projects." }
+        samples_bytes: { type: integer, description: All users' sample libraries. }
+
+    BanRequest:
+      type: object
+      properties:
+        reason: { type: string, description: Kept with the ban; shown to admins only. }
+        by: { type: string, description: "Who decided it (an admin's email), kept with the ban." }
+        rotate_agent_tokens:
+          type: boolean
+          description: |
+            Replace the agent token of every project the user owns or edits (default true): they
+            may have copied them. Agents of the other contributors need the new token.
+
+    TransferRequest:
+      type: object
+      required: [ to ]
+      properties:
+        to: { type: string, description: 'The new owner: a user id or the email of someone who has signed in.' }
 
 paths:
   # ------------------------------------------------------------------ auth
@@ -978,6 +1095,104 @@ paths:
         '200': { description: JSON-RPC response, content: { application/json: { schema: { $ref: '#/components/schemas/Json' } } } }
         "401":
           $ref: "#/components/responses/Error"
+
+  # ----------------------------------------------------------------- admin
+  /api/admin/stats:
+    get:
+      operationId: adminStats
+      tags: [ admin ]
+      summary: Totals across the server.
+      security: [ { admin: [] } ]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminStats' } } } }
+        '401': { $ref: '#/components/responses/Error' }
+
+  /api/admin/users:
+    get:
+      operationId: adminListUsers
+      tags: [ admin ]
+      summary: Every user, newest first.
+      security: [ { admin: [] } ]
+      parameters:
+        - { $ref: '#/components/parameters/Search' }
+        - { $ref: '#/components/parameters/Offset' }
+        - { $ref: '#/components/parameters/Limit' }
+        - { name: banned, in: query, description: Only banned (true) or only not banned (false) users., schema: { type: boolean } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminUserList' } } } }
+        '401': { $ref: '#/components/responses/Error' }
+
+  /api/admin/users/{uid}:
+    parameters: [ { $ref: '#/components/parameters/UserId' } ]
+    get:
+      operationId: adminGetUser
+      tags: [ admin ]
+      summary: One user and the projects they own or edit.
+      security: [ { admin: [] } ]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminUserDetail' } } } }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+
+  /api/admin/users/{uid}/ban:
+    parameters: [ { $ref: '#/components/parameters/UserId' } ]
+    post:
+      operationId: adminBanUser
+      tags: [ admin ]
+      summary: |
+        Suspend an account at once: its sessions end, its live connections close, it cannot sign in
+        again, and (by default) the agent tokens of its projects are replaced. Its projects stay
+        usable by their other contributors; banning again updates the reason.
+      security: [ { admin: [] } ]
+      requestBody:
+        required: false
+        content: { application/json: { schema: { $ref: '#/components/schemas/BanRequest' } } }
+      responses:
+        '200': { description: The user, now banned., content: { application/json: { schema: { $ref: '#/components/schemas/AdminUser' } } } }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+
+  /api/admin/users/{uid}/unban:
+    parameters: [ { $ref: '#/components/parameters/UserId' } ]
+    post:
+      operationId: adminUnbanUser
+      tags: [ admin ]
+      summary: Lift a ban; the user can sign in again.
+      security: [ { admin: [] } ]
+      responses:
+        '200': { description: The user., content: { application/json: { schema: { $ref: '#/components/schemas/AdminUser' } } } }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+
+  /api/admin/projects:
+    get:
+      operationId: adminListProjects
+      tags: [ admin ]
+      summary: Every project, newest first.
+      security: [ { admin: [] } ]
+      parameters:
+        - { $ref: '#/components/parameters/Search' }
+        - { $ref: '#/components/parameters/Offset' }
+        - { $ref: '#/components/parameters/Limit' }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminProjectList' } } } }
+        '401': { $ref: '#/components/responses/Error' }
+
+  /api/admin/projects/{pid}/transfer:
+    parameters: [ { $ref: '#/components/parameters/ProjectId' } ]
+    post:
+      operationId: adminTransferProject
+      tags: [ admin ]
+      summary: Hand a project to another user (made a contributor if needed); the previous owner becomes an editor.
+      security: [ { admin: [] } ]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/TransferRequest' } } }
+      responses:
+        '200': { description: The project., content: { application/json: { schema: { $ref: '#/components/schemas/AdminProject' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
 
   # ------------------------------------------------------------------ docs
   /api/devices:
