@@ -224,10 +224,13 @@ fn serve_configured_from_the_environment() {
     let web = data.join("web");
     std::fs::create_dir_all(&web).unwrap();
     std::fs::write(web.join("index.html"), "<!doctype html><title>app</title>").unwrap();
+    // the client secret as a Docker secret: a file, with the newline editors leave at its end
+    let secret = data.join("google_client_secret");
+    std::fs::write(&secret, "secret\n").unwrap();
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let mut child = Command::new(DAW).arg("serve")
         .env("DAW_DATA", &data).env("DAW_HOST", "127.0.0.1").env("DAW_PORT", port.to_string()).env("DAW_WEB", &web)
-        .env("DAW_PUBLIC_URL", "https://daw.example/").env("GOOGLE_CLIENT_ID", "id").env("GOOGLE_CLIENT_SECRET", "secret")
+        .env("DAW_PUBLIC_URL", "https://daw.example/").env("GOOGLE_CLIENT_ID", "id").env("GOOGLE_CLIENT_SECRET_FILE", &secret)
         .env("DAW_OAUTH_AUTH_URL", "https://accounts.example/auth").env("DAW_CLAP_INPROCESS", "1")
         .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
@@ -246,4 +249,19 @@ fn serve_configured_from_the_environment() {
     assert!(!o.status.success() && out(&o).contains("the port must be a number"), "{}", out(&o));
     let o = Command::new(DAW).arg("serve").env("DAW_PORT", "99999").env("DAW_DATA", &data).output().unwrap();
     assert!(!o.status.success() && out(&o).contains("not \"99999\""), "{}", out(&o));
+    // a secret file that cannot be read, an empty one, or a secret given twice stops the server
+    let serve = |envs: &[(&str, &std::path::Path)]| {
+        let mut c = Command::new(DAW);
+        c.args(["serve", "--port", "0"]).env("DAW_DATA", &data).env("GOOGLE_CLIENT_ID", "id");
+        for (k, v) in envs { c.env(k, v); }
+        c.output().unwrap()
+    };
+    let o = serve(&[("GOOGLE_CLIENT_SECRET_FILE", &data.join("missing"))]);
+    assert!(!o.status.success() && out(&o).contains("cannot read the OAuth client secret from"), "{}", out(&o));
+    let empty = data.join("empty");
+    std::fs::write(&empty, " \n").unwrap();
+    let o = serve(&[("GOOGLE_CLIENT_SECRET_FILE", &empty)]);
+    assert!(!o.status.success() && out(&o).contains("is empty"), "{}", out(&o));
+    let o = serve(&[("GOOGLE_CLIENT_SECRET_FILE", &secret), ("GOOGLE_CLIENT_SECRET", std::path::Path::new("secret"))]);
+    assert!(!o.status.success() && out(&o).contains("give the OAuth client secret once"), "{}", out(&o));
 }

@@ -1,0 +1,38 @@
+# Web DAW behind Cloudflare's proxy (the orange cloud). Use it on top of docker-compose.yml:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.cloudflare.yml up -d
+#
+# or set COMPOSE_FILE=docker-compose.yml:docker-compose.cloudflare.yml in .env.
+#
+# Certificates: Let's Encrypt checks the domain through Cloudflare's DNS (a TXT record) rather
+# than over port 80, which the proxy's HTTPS redirects and caching can get in the way of. Create
+# a Cloudflare API token with Zone / DNS / Edit on the zone, then:
+#
+#   printf %s 'the-token' > secrets/cloudflare_dns_api_token && chmod 400 secrets/cloudflare_dns_api_token
+#
+# In Cloudflare, set SSL/TLS to "Full (strict)": "Flexible" talks to this server over HTTP, which
+# Traefik redirects to HTTPS, in a loop.
+
+services:
+  traefik:
+    # replaces the base file's command: the same, with the DNS challenge for the HTTP one
+    command:
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      - --entrypoints.web.address=:80
+      - --entrypoints.web.http.redirections.entrypoint.to=websecure
+      - --entrypoints.web.http.redirections.entrypoint.scheme=https
+      - --entrypoints.websecure.address=:443
+      - --certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:?set ACME_EMAIL in .env}
+      - --certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json
+      - --certificatesresolvers.letsencrypt.acme.dnschallenge=true
+      - --certificatesresolvers.letsencrypt.acme.dnschallenge.provider=cloudflare
+      - --certificatesresolvers.letsencrypt.acme.dnschallenge.resolvers=1.1.1.1:53,1.0.0.1:53
+    environment:
+      CF_DNS_API_TOKEN_FILE: /run/secrets/cloudflare_dns_api_token
+    secrets:
+      - cloudflare_dns_api_token
+
+secrets:
+  cloudflare_dns_api_token:
+    file: ./secrets/cloudflare_dns_api_token

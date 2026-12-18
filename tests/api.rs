@@ -102,6 +102,8 @@ fn web_dir() -> PathBuf {
     std::fs::create_dir_all(dir.join("docs/api")).unwrap();
     std::fs::write(dir.join("index.html"), "<!doctype html><title>Web DAW app</title>").unwrap();
     std::fs::write(dir.join("docs/api/index.html"), "<!doctype html><title>API reference</title>").unwrap();
+    std::fs::create_dir_all(dir.join("assets")).unwrap();
+    std::fs::write(dir.join("assets/main-abc123.js"), "console.log('app')").unwrap();
     dir
 }
 
@@ -629,6 +631,14 @@ fn web_ui_docs_and_routing() {
     assert_eq!(deep.status, 200);
     assert!(deep.body.contains("Web DAW app"));
     assert_eq!(deep.header("cache-control"), Some("no-cache"));
+    // what a CDN in front may keep: the hashed build files for good, nobody's data at all
+    let asset = anon.get("/assets/main-abc123.js");
+    assert_eq!(asset.header("cache-control"), Some("public, max-age=31536000, immutable"));
+    let missing = anon.get("/assets/main-gone.js");
+    assert!(missing.body.contains("Web DAW app"));
+    assert_eq!(missing.header("cache-control"), Some("no-cache"), "the app's page is not kept under an asset's name");
+    assert_eq!(anon.get("/api/devices").header("cache-control"), Some("private, no-cache"));
+    assert_eq!(anon.get("/api/me").header("cache-control"), Some("private, no-cache"));
     // the API reference is its own page
     assert!(anon.get("/docs/api/").body.contains("API reference"));
     let r = anon.get("/docs/api");

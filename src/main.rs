@@ -9,11 +9,12 @@ const USAGE: &str = "daw - web DAW server
 
 USAGE:
   daw serve  [--data DIR] [--port 7890] [--host 127.0.0.1] [--web ui/dist] [--public-url URL]
-             [--oauth-client-id ID] [--oauth-client-secret SECRET]
+             [--oauth-client-id ID] [--oauth-client-secret SECRET | --oauth-client-secret-file FILE]
              [--oauth-auth-url URL] [--oauth-token-url URL] [--oauth-userinfo-url URL]
       Run the server: web UI, REST API (/openapi.json, /docs/api/), WebSockets and MCP.
       People sign in with Google: the client id and secret come from the flags, else from
-      $GOOGLE_CLIENT_ID and $GOOGLE_CLIENT_SECRET. Register <public-url>/auth/google/callback as
+      $GOOGLE_CLIENT_ID and $GOOGLE_CLIENT_SECRET; the secret can instead be read from a file
+      (--oauth-client-secret-file or $GOOGLE_CLIENT_SECRET_FILE, e.g. a Docker secret). Register <public-url>/auth/google/callback as
       an authorized redirect URI of that OAuth client. The --oauth-*-url flags replace Google's
       endpoints (the auth URL is opened by the browser; the token and userinfo URLs are called by
       this server), e.g. to use tools/fake-google for a demo.
@@ -62,6 +63,24 @@ fn parse_args() -> Args {
 
 fn flag_or_env(args: &Args, flag: &str, env: &str) -> Option<String> {
     args.flags.get(flag).cloned().filter(|v| !v.trim().is_empty()).or_else(|| std::env::var(env).ok().filter(|v| !v.trim().is_empty()))
+}
+
+/// The OAuth client secret: given directly (--oauth-client-secret, $GOOGLE_CLIENT_SECRET) or read
+/// from a file (--oauth-client-secret-file, $GOOGLE_CLIENT_SECRET_FILE), such as a Docker secret
+/// mounted at /run/secrets/<name>. Giving both is refused rather than silently picking one.
+fn client_secret(args: &Args) -> anyhow::Result<Option<String>> {
+    let direct = flag_or_env(args, "oauth-client-secret", "GOOGLE_CLIENT_SECRET");
+    let Some(path) = flag_or_env(args, "oauth-client-secret-file", "GOOGLE_CLIENT_SECRET_FILE") else { return Ok(direct) };
+    if direct.is_some() {
+        anyhow::bail!("give the OAuth client secret once: either directly (--oauth-client-secret, $GOOGLE_CLIENT_SECRET) or as a file (--oauth-client-secret-file, $GOOGLE_CLIENT_SECRET_FILE)");
+    }
+    let path = path.trim();
+    let secret = std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("cannot read the OAuth client secret from {path}: {e}"))?;
+    let secret = secret.trim();
+    if secret.is_empty() {
+        anyhow::bail!("the OAuth client secret file {path} is empty");
+    }
+    Ok(Some(secret.to_string()))
 }
 
 fn agent_token(args: &Args) -> anyhow::Result<String> {
@@ -129,7 +148,7 @@ fn serve(args: &Args, data: &Path) -> anyhow::Result<()> {
     let local = if host == "0.0.0.0" || host == "::" { "127.0.0.1" } else { host.as_str() };
     let local_url = if local.contains(':') { format!("http://[{local}]:{port}") } else { format!("http://{local}:{port}") };
     let public_url = flag_or_env(args, "public-url", "DAW_PUBLIC_URL").unwrap_or(local_url).trim_end_matches('/').to_string();
-    let oauth = match (flag_or_env(args, "oauth-client-id", "GOOGLE_CLIENT_ID"), flag_or_env(args, "oauth-client-secret", "GOOGLE_CLIENT_SECRET")) {
+    let oauth = match (flag_or_env(args, "oauth-client-id", "GOOGLE_CLIENT_ID"), client_secret(args)?) {
         (Some(id), Some(secret)) => {
             let mut p = OAuthProvider::google(&id, &secret);
             for (flag, env, field) in [("oauth-auth-url", "DAW_OAUTH_AUTH_URL", &mut p.auth_url), ("oauth-token-url", "DAW_OAUTH_TOKEN_URL", &mut p.token_url), ("oauth-userinfo-url", "DAW_OAUTH_USERINFO_URL", &mut p.userinfo_url)] {
@@ -152,7 +171,7 @@ fn serve(args: &Args, data: &Path) -> anyhow::Result<()> {
         println!("  API:  {public_url}/docs/api/   (spec: {public_url}/openapi.json)");
         match signing_in {
             Some(url) => println!("  Sign-in: {url} (redirect URI {public_url}/auth/google/callback)"),
-            None => println!("  Sign-in is off: set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET (or --oauth-client-id/--oauth-client-secret)"),
+            None => println!("  Sign-in is off: set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET or GOOGLE_CLIENT_SECRET_FILE (or the --oauth-client-* flags)"),
         }
         // Ctrl-C or SIGTERM (systemd, docker stop) finish the requests in flight and exit cleanly
         axum::serve(listener, web::router(server)).with_graceful_shutdown(shutdown_signal()).await?;

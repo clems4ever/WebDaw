@@ -50,7 +50,8 @@ GOOGLE_CLIENT_ID=… GOOGLE_CLIENT_SECRET=… \
 - **Sign-in** is Google's OAuth 2.0 flow. Create an OAuth client (type "Web application") in the
   Google Cloud console and add `<public-url>/auth/google/callback` to its authorized redirect
   URIs. The id and secret come from `$GOOGLE_CLIENT_ID` / `$GOOGLE_CLIENT_SECRET` or
-  `--oauth-client-id` / `--oauth-client-secret`.
+  `--oauth-client-id` / `--oauth-client-secret`; the secret can instead be read from a file with
+  `$GOOGLE_CLIENT_SECRET_FILE` or `--oauth-client-secret-file` (e.g. a Docker secret).
 - **Data** (`--data`, default `./data`): `daw.sqlite` (users, sessions, projects, contributors,
   invitations, sample libraries), `projects/<id>/` (each song, in the folder format below) and
   `samples/<user>/`. A project is loaded when someone opens it and closed after ten idle minutes.
@@ -89,20 +90,36 @@ Render a project folder without a server:
 Every commit on the default branch that passes CI is published as an image:
 `ghcr.io/clems4ever/webdaw:latest` (and `:sha-<commit>`). It holds the server and the web
 interface, keeps everything under `/data`, listens on port 7890 and is configured by environment
-variables (`DAW_PUBLIC_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`; see `daw` without
+variables (`DAW_PUBLIC_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET_FILE`; see `daw` without
 arguments for the rest).
 
 `docker-compose.yml` runs it behind [Traefik](https://traefik.io) with HTTPS certificates from
 Let's Encrypt:
 
 ```sh
-cp .env.example .env     # set DAW_DOMAIN, ACME_EMAIL and the Google OAuth client
+cp .env.example .env     # set DAW_DOMAIN, ACME_EMAIL and GOOGLE_CLIENT_ID
+mkdir -p secrets && printf %s 'the-client-secret' > secrets/google_client_secret
+sudo chown 10001 secrets/google_client_secret && sudo chmod 400 secrets/google_client_secret
 docker compose up -d
 ```
 
+The OAuth client secret is a Docker secret: mounted at `/run/secrets/google_client_secret` in the
+app's container, never in its environment. The app runs as user 10001, hence the `chown`.
+
 The domain's DNS must point at the machine, with ports 80 and 443 open (Let's Encrypt checks the
 domain over port 80). In Google Cloud, register `https://<DAW_DOMAIN>/auth/google/callback` as an
-authorized redirect URI of the OAuth client. To bring an existing song in:
+authorized redirect URI of the OAuth client.
+
+**Behind Cloudflare's proxy**, add `docker-compose.cloudflare.yml` (set
+`COMPOSE_FILE=docker-compose.yml:docker-compose.cloudflare.yml` in `.env`). Certificates are then
+issued through Cloudflare's DNS with an API token (Zone / DNS / Edit) kept as the Docker secret
+`secrets/cloudflare_dns_api_token`. Set Cloudflare's SSL/TLS mode to **Full (strict)**. The
+server's `Cache-Control` headers tell Cloudflare what it may cache: the built UI files (their names
+carry a content hash) for a year, nothing about a person or a project. Do not add a "Cache
+Everything" rule that ignores them. Uploads larger than Cloudflare's request limit (100 MB on the
+Free and Pro plans) are refused by Cloudflare.
+
+To bring an existing song in:
 `docker compose exec daw daw import /path/in/container --owner you@example.com` (copy the folder
 into the `daw-data` volume first). Build the image yourself with `docker build -t webdaw .`.
 

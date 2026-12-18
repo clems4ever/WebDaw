@@ -1,10 +1,17 @@
 # Web DAW behind Traefik, with HTTPS certificates from Let's Encrypt.
 #
-#   cp .env.example .env        # then set DAW_DOMAIN, ACME_EMAIL and the Google OAuth client
+#   cp .env.example .env        # then set DAW_DOMAIN, ACME_EMAIL and GOOGLE_CLIENT_ID
+#   mkdir -p secrets && printf %s 'the-client-secret' > secrets/google_client_secret
+#   sudo chown 10001 secrets/google_client_secret && sudo chmod 400 secrets/google_client_secret
 #   docker compose up -d
+#
+# The OAuth client secret is a Docker secret: the file is mounted at /run/secrets/ in the app's
+# container only, and never appears in its environment, `docker inspect` or the compose file.
+# The app runs as user 10001, hence the chown.
 #
 # The domain's DNS must point at this machine, and ports 80 and 443 must reach it: Let's
 # Encrypt checks the domain over HTTP (port 80) before it issues the certificate.
+# Behind Cloudflare's proxy, add docker-compose.cloudflare.yml (see that file).
 # In Google Cloud, add https://<DAW_DOMAIN>/auth/google/callback as an authorized redirect URI.
 
 services:
@@ -35,8 +42,10 @@ services:
     restart: unless-stopped
     environment:
       DAW_PUBLIC_URL: https://${DAW_DOMAIN:?set DAW_DOMAIN in .env}
-      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
-      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:?set GOOGLE_CLIENT_ID in .env}
+      GOOGLE_CLIENT_SECRET_FILE: /run/secrets/google_client_secret
+    secrets:
+      - google_client_secret
     volumes:
       - daw-data:/data
     labels:
@@ -50,3 +59,7 @@ services:
 volumes:
   daw-data:      # accounts, projects and samples
   letsencrypt:   # certificates
+
+secrets:
+  google_client_secret:
+    file: ./secrets/google_client_secret

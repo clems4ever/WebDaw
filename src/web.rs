@@ -375,13 +375,53 @@ pub fn router(server: Arc<Server>) -> Router {
                 }
             }
         })
-        // Without this a browser keeps using its copy of a file after it changes: files served
-        // with only Last-Modified are cached heuristically, and a reload does not re-check them.
-        .layer(middleware::map_response(|mut res: Response| async move {
-            res.headers_mut().entry(header::CACHE_CONTROL).or_insert(HeaderValue::from_static("no-cache"));
+        .layer(middleware::from_fn(|request: Request, next: middleware::Next| async move {
+            let policy = cache_policy(request.uri().path());
+            let mut res = next.run(request).await;
+            let html = res.headers().get(header::CONTENT_TYPE).is_some_and(|t| t.as_bytes().starts_with(b"text/html"));
+            let policy = match policy {
+                // the app's page standing in for a missing asset must not be kept under its name
+                CachePolicy::Immutable if html || !res.status().is_success() => CachePolicy::Revalidate,
+                p => p,
+            };
+            res.headers_mut().entry(header::CACHE_CONTROL).or_insert(HeaderValue::from_static(policy.header()));
             res
         }))
         .layer(DefaultBodyLimit::max(1024 * 1024 * 1024))
+}
+
+/// How long a response may be kept, by browsers and by shared caches such as a CDN in front of
+/// the server (Cloudflare and the like follow Cache-Control). A handler's own header wins.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum CachePolicy {
+    /// The UI's built files: their names carry a hash of their content, so they never change.
+    Immutable,
+    /// Anything about a person or a project: never kept by a shared cache.
+    Private,
+    /// The app's page and its other files: kept, but checked again on every use. Without this a
+    /// browser keeps using a file after it changes (files with only Last-Modified are cached
+    /// heuristically, and a reload does not re-check them).
+    Revalidate,
+}
+
+impl CachePolicy {
+    fn header(self) -> &'static str {
+        match self {
+            CachePolicy::Immutable => "public, max-age=31536000, immutable",
+            CachePolicy::Private => "private, no-cache",
+            CachePolicy::Revalidate => "no-cache",
+        }
+    }
+}
+
+fn cache_policy(path: &str) -> CachePolicy {
+    if path.starts_with("/assets/") {
+        CachePolicy::Immutable
+    } else if ["/api/", "/auth/", "/hooks/", "/mcp/"].iter().any(|p| path.starts_with(p)) || path == "/mcp" {
+        CachePolicy::Private
+    } else {
+        CachePolicy::Revalidate
+    }
 }
 
 // ---------------------------------------------------------------------- api
@@ -1084,6 +1124,9 @@ fn llms_txt() -> String {
 
 // --------------------------------------------------------------- websocket
 
+/// How often a quiet WebSocket is pinged.
+const WS_PING_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+
 async fn ws_session(app: Arc<App>, socket: WebSocket) {
     app.clients.fetch_add(1, Ordering::Relaxed);
     let (mut tx, mut rx) = socket.split();
@@ -1096,9 +1139,15 @@ async fn ws_session(app: Arc<App>, socket: WebSocket) {
         let p = app.project();
         json!({"type": "hello", "revision": p.revision, "sample_rate": p.sample_rate})
     };
+    // Proxies close a WebSocket that stays quiet (Cloudflare after 100 s): ping well before that.
+    // The browser answers on its own.
+    let mut keepalive = tokio::time::interval_at(tokio::time::Instant::now() + WS_PING_EVERY, WS_PING_EVERY);
     if tx.send(Message::Text(hello.to_string())).await.is_ok() {
         loop {
             tokio::select! {
+                _ = keepalive.tick() => {
+                    if tx.send(Message::Ping(Vec::new())).await.is_err() { break; }
+                }
                 ev = events.recv() => match ev {
                     Ok(s) => {
                         if tx.send(Message::Text(s)).await.is_err() { break; }
