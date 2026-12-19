@@ -243,17 +243,19 @@ pub fn call(app: &Arc<App>, name: &str, args: &Value, actor: &str) -> ToolResult
             let p = app.project();
             let m = p.meter();
             let action = o.get("action").and_then(|v| v.as_str()).ok_or("transport needs \"action\": play, stop, seek, loop or status")?;
+            // the editor that made the move, when one did: it has moved its own engine already
+            let by = o.get("session").and_then(|v| v.as_u64());
             match action {
                 "play" => {
                     if let Some(v) = o.get("position").filter(|v| !v.is_null()) {
-                        app.move_transport(Move::Seek(parse_pos(v, m)? as f64));
+                        app.move_transport(Move::Seek(parse_pos(v, m)? as f64), by);
                     }
-                    app.move_transport(Move::Play);
+                    app.move_transport(Move::Play, by);
                 }
-                "stop" => app.move_transport(Move::Stop),
+                "stop" => app.move_transport(Move::Stop, by),
                 "seek" => {
                     let v = o.get("position").ok_or("seek needs \"position\"")?;
-                    app.move_transport(Move::Seek(parse_pos(v, m)? as f64));
+                    app.move_transport(Move::Seek(parse_pos(v, m)? as f64), by);
                 }
                 "loop" => match (o.get("from").filter(|v| !v.is_null()), o.get("to").filter(|v| !v.is_null())) {
                     (Some(a), Some(b)) => {
@@ -261,9 +263,9 @@ pub fn call(app: &Arc<App>, name: &str, args: &Value, actor: &str) -> ToolResult
                         if b <= a {
                             return Err("loop end must be after loop start".into());
                         }
-                        app.move_transport(Move::Loop(Some((a, b))));
+                        app.move_transport(Move::Loop(Some((a, b))), by);
                     }
-                    (None, None) => app.move_transport(Move::Loop(None)),
+                    (None, None) => app.move_transport(Move::Loop(None), by),
                     _ => return Err("loop needs both \"from\" and \"to\", or neither to clear it".into()),
                 },
                 "status" => {}

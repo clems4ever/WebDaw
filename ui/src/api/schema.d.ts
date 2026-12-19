@@ -948,6 +948,8 @@ export interface components {
             from?: number;
             to?: number;
             actor?: string;
+            /** @description The WebSocket session (from its hello) of the editor making the move. The transport event that follows names it in `by`, so that editor, which already moved its own engine, does not move again. */
+            session?: number;
         };
         NoteRequest: {
             track: string;

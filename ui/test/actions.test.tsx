@@ -96,7 +96,9 @@ describe('socket', () => {
     expect(get().playing).toBe(true);
     expect(get().loop).toEqual([0, 3840]);
     expect(posted(node, 'loop').at(-1)).toEqual({ type: 'loop', range: [0, 3840] });
-    expect(posted(node, 'seek').at(-1)).toEqual({ type: 'seek', tick: 960 });
+    // the event left the server a moment ago: the engine goes where the song is by now
+    const seek = posted(node, 'seek').at(-1);
+    expect(seek.tick).toBeGreaterThan(960); expect(seek.tick).toBeLessThan(960 + 400);
     expect(posted(node, 'play').at(-1)).toEqual({ type: 'play', on: true });
     // the engine reports where it is; an echo of the same position does not move it again
     node.port.onmessage!({ data: { type: 'pos', tick: 1000, playing: true, time: 0 } } as MessageEvent);
@@ -107,6 +109,29 @@ describe('socket', () => {
     expect(get().loop).toBeNull();
     expect(posted(node, 'play').at(-1)).toEqual({ type: 'play', on: false });
     expect(posted(node, 'seek').at(-1)).toEqual({ type: 'seek', tick: 0 });
+  });
+  test('our own transport moves are not made twice: their echo does not move the engine back', async () => {
+    await A.audioOn();
+    const node = engineNode();
+    server.emit({ type: 'hello', session: 6 });
+    await A.play();
+    // the move says who made it, and the engine here moved at once
+    expect(lastTransport()).toEqual({ action: 'play', session: 6 });
+    expect(posted(node, 'play').at(-1)).toEqual({ type: 'play', on: true });
+    node.port.onmessage!({ data: { type: 'pos', tick: 900, playing: true, time: 0 } } as MessageEvent);
+    const seeks = posted(node, 'seek').length;
+    // its echo, a round trip later, names the position when the server got it: not followed
+    server.emit({ type: 'transport', playing: true, tick: 0, loop: null, by: 6 });
+    expect(posted(node, 'seek').length).toBe(seeks);
+    // someone else's move is followed
+    server.emit({ type: 'transport', playing: true, tick: 7680, loop: null, by: 9 });
+    expect(posted(node, 'seek').at(-1).tick).toBeGreaterThanOrEqual(7680);
+    // an echo that finds the engine in another state corrects it, still without moving it
+    node.port.onmessage!({ data: { type: 'pos', tick: 7700, playing: false, time: 0 } } as MessageEvent);
+    const n = posted(node, 'seek').length;
+    server.emit({ type: 'transport', playing: true, tick: 0, loop: null, by: 6 });
+    expect(posted(node, 'play').at(-1)).toEqual({ type: 'play', on: true });
+    expect(posted(node, 'seek').length).toBe(n);
   });
   test('meters, device readings and missing files come from the engine', async () => {
     await A.audioOn();
