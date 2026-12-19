@@ -26,8 +26,10 @@ const eng = {
   /** The project's files, fetched once (the worklet and render workers get copies). */
   files: new Map<string, Uint8Array>(),
   fetching: new Map<string, Promise<Uint8Array | null>>(),
-  /** This browser's socket session (its own relayed notes come back marked with it). */
+  /** This browser's socket session (its own relayed notes and transport moves come back marked with it). */
   session: 0,
+  /** How long news from the server takes to arrive (half the last request round trip), in seconds. */
+  oneWay: 0.05,
 };
 
 /** The compiled engine, or null if this server does not serve it. */
@@ -149,17 +151,32 @@ function engineTick(): number | null {
   return pos.playing ? pos.tick + (ctx.currentTime - pos.time) * p.tempo / 60 * PPQ : pos.tick;
 }
 
-// how far the engine may be from the shared transport before it is moved (an echo of our own
-// move, or a collaborator's clock, is a few milliseconds off: moving for that would be heard)
+// how far the engine may be from the shared transport before it is moved (a collaborator's clock
+// is a little off, and moving for that would be heard: a seek restarts the notes)
 const SLACK_SECONDS = 0.12;
 
-/** The shared transport moved (a server event): play along. */
-export function followTransport(playing: boolean, tick: number, loop: [number, number] | null) {
+/** Remember a request's round trip: news from the server arrives about half of it late. */
+export function noteRoundTrip(ms: number) {
+  if (ms > 0 && ms < 5000) eng.oneWay = eng.oneWay * 0.7 + (ms / 2000) * 0.3;
+}
+
+export const mySession = () => eng.session;
+
+/** The shared transport moved (a server event): play along. `by` is the editor that moved it. */
+export function followTransport(playing: boolean, tick: number, loop: [number, number] | null, by?: number | null) {
   if (!eng.node) return;
   post({ type: 'loop', range: loop });
+  if (by && by === eng.session) {
+    // our own move, which the engine here has made already: the position it names is from when
+    // the server got it, a round trip ago, so moving to it would jump back (and cut the notes)
+    if (eng.pos && eng.pos.playing !== playing) post({ type: 'play', on: playing });
+    return;
+  }
   const p = get().project; const at = engineTick();
-  const slack = p ? SLACK_SECONDS * p.tempo / 60 * PPQ : 200;
-  if (at === null || Math.abs(at - tick) > slack || !playing) post({ type: 'seek', tick });
+  const rate = p ? p.tempo / 60 * PPQ : 1920;
+  // the event left the server a moment ago: where the song is now
+  const now = playing ? tick + eng.oneWay * rate : tick;
+  if (at === null || Math.abs(at - now) > SLACK_SECONDS * rate || !playing) post({ type: 'seek', tick: now });
   if (!eng.pos || eng.pos.playing !== playing) post({ type: 'play', on: playing });
 }
 

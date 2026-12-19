@@ -204,6 +204,8 @@ pub struct Engine {
     pub playing: bool,
     /// Loop range in ticks.
     pub loop_range: Option<(i64, i64)>,
+    /// Playback just started or moved: notes already sounding there are started too (chased).
+    chase: bool,
     audio: HashMap<String, Option<Arc<AudioData>>>,
     live: Vec<(String, u8, u8, bool)>,
     /// Processing order grouped into levels of mutually independent tracks.
@@ -232,6 +234,7 @@ impl Engine {
             pos: 0,
             playing: false,
             loop_range: None,
+            chase: false,
             audio: HashMap::new(),
             live: vec![],
             levels: vec![],
@@ -335,11 +338,15 @@ impl Engine {
     pub fn seek(&mut self, tick: f64) {
         self.pos = (tick * self.samples_per_tick()).round() as i64;
         self.flush_notes();
+        self.chase = true;
     }
 
     pub fn set_playing(&mut self, playing: bool) {
         if self.playing && !playing {
             self.flush_notes();
+        }
+        if playing && !self.playing {
+            self.chase = true;
         }
         self.playing = playing;
     }
@@ -735,7 +742,7 @@ impl Engine {
         for level in &levels {
             let mut taken: Vec<(usize, RtTrack)> = level.iter().filter_map(|&i| self.tracks[i].take().map(|t| (i, t))).collect();
             {
-                let ctx = BlockCtx { n, s0, spt, sr: self.sr, tempo: proj.tempo, playing: self.playing, live: &live, tracks: &self.tracks, audio: &self.audio };
+                let ctx = BlockCtx { n, s0, spt, sr: self.sr, tempo: proj.tempo, playing: self.playing, chase: self.chase && self.playing, live: &live, tracks: &self.tracks, audio: &self.audio };
                 let work = |(i, rt): &mut (usize, RtTrack)| {
                     if let Some(pt) = proj.tracks.get(*i) {
                         process_track(rt, pt, &ctx);
@@ -783,6 +790,7 @@ impl Engine {
         }
         if self.playing {
             self.pos = s1;
+            self.chase = false;
         }
     }
 }
@@ -794,6 +802,8 @@ struct BlockCtx<'a> {
     sr: f64,
     tempo: f64,
     playing: bool,
+    /// The first block since playback started or moved: chase the notes already sounding.
+    chase: bool,
     live: &'a [(String, u8, u8, bool)],
     tracks: &'a [Option<RtTrack>],
     audio: &'a HashMap<String, Option<Arc<AudioData>>>,
@@ -850,6 +860,11 @@ fn process_block(rt: &mut RtTrack, pt: &Track, ctx: &BlockCtx, o: usize, n: usiz
                 }
             }
             if ctx.playing {
+                // started or moved into the middle of notes: they sound from here (not drum hits,
+                // which would land late)
+                if ctx.chase && o == 0 && pt.instrument.as_ref().is_some_and(|d| d.kind != "drums") {
+                    chase_notes(pt, s0, spt, ctx.sr, &mut rt.events, &mut rt.pending_off);
+                }
                 collect_notes(pt, s0, s1, spt, &mut rt.events, &mut rt.pending_off);
             }
             // offs before ons at the same offset so retriggers work
@@ -1086,6 +1101,35 @@ fn collect_notes(track: &Track, s0: i64, s1: i64, spt: f64, events: &mut Vec<Ev>
                 let soff = ((end as f64 * spt).round() as i64).max(son + 1);
                 events.push(Ev { offset: (son - s0) as usize, on: true, pitch: note.pitch, vel: note.velocity.max(1) });
                 pending.push((soff, note.pitch));
+            }
+        }
+    }
+}
+
+/// Notes that started before `s0` and are still sounding there, as note-ons at the start of the
+/// block (with their note-offs pending), so starting or moving playback never leaves a held
+/// chord or bass note silent. A note with less than 50 ms left is not worth starting.
+fn chase_notes(track: &Track, s0: i64, spt: f64, sr: f64, events: &mut Vec<Ev>, pending: &mut Vec<(i64, u8)>) {
+    let t0 = s0 as f64 / spt;
+    let min_left = (0.05 * sr) as i64;
+    for clip in &track.clips {
+        if clip.notes.is_empty() || clip.length <= 0 || clip.muted || (clip.start as f64) > t0 || ((clip.start + clip.length) as f64) <= t0 {
+            continue;
+        }
+        let (cs, ce) = (clip.start, clip.start + clip.length);
+        let loop_len = clip.loop_length.filter(|l| *l > 0).unwrap_or(clip.length);
+        let k = ((t0 - cs as f64) / loop_len as f64).floor() as i64;
+        // this repetition of the loop, and the one before (a note may run over the seam)
+        for k in [k - 1, k].into_iter().filter(|k| *k >= 0) {
+            let base = cs + k * loop_len;
+            for note in clip.notes.iter().take_while(|n| n.start < loop_len) {
+                let abs = base + note.start;
+                let son = (abs as f64 * spt).round() as i64;
+                let soff = (((abs + note.length.max(1)).min(ce) as f64 * spt).round() as i64).max(son + 1);
+                if son < s0 && soff - s0 >= min_left {
+                    events.push(Ev { offset: 0, on: true, pitch: note.pitch, vel: note.velocity.max(1) });
+                    pending.push((soff, note.pitch));
+                }
             }
         }
     }
