@@ -96,6 +96,10 @@ struct SynthParams {
     glide: f64,
     mono: bool,
     vel_sens: f64,
+    /// Semitones the filter closes for the softest notes (0: velocity changes only loudness).
+    vel_cutoff: f64,
+    /// How much higher notes decay faster: at 1 the decay halves per octave above C4.
+    key_decay: f64,
     level: f64,
 }
 
@@ -167,6 +171,8 @@ impl Synth {
             glide: 0.0,
             mono: false,
             vel_sens: 0.5,
+            vel_cutoff: 0.0,
+            key_decay: 0.0,
             level: 1.0,
         };
         let voice = Voice {
@@ -314,6 +320,8 @@ impl Instrument for Synth {
             "glide" => p.glide = v,
             "mono" => p.mono = v >= 0.5,
             "vel_sens" => p.vel_sens = v,
+            "vel_cutoff" => p.vel_cutoff = v,
+            "key_decay" => p.key_decay = v,
             "level" => p.level = db_to_gain(v),
             _ => {}
         }
@@ -445,7 +453,14 @@ impl Synth {
             }
             v.note_cur = v.note_target + (v.note_cur - v.note_target) * glide_c;
             let note = v.note_cur + lfo * p.lfo_pitch;
-            let amp_end = v.amp.advance(&p.amp, sr, nf);
+            // like a struck string: the higher the note, the sooner it dies away
+            let amp_end = if p.key_decay > 0.0 {
+                let mut env = p.amp;
+                env.decay *= 2f64.powf(-p.key_decay * (v.note_target - 60.0) / 12.0);
+                v.amp.advance(&env, sr, nf)
+            } else {
+                v.amp.advance(&p.amp, sr, nf)
+            };
             let fenv = v.fenv.advance(&p.fenv, sr, nf);
             let vel_gain = 1.0 - p.vel_sens + p.vel_sens * v.vel;
             let a0 = v.amp_prev * vel_gain * p.level;
@@ -453,7 +468,8 @@ impl Synth {
             v.amp_prev = amp_end;
             let step = (a1 - a0) / nf;
 
-            let cut = p.cutoff * 2f64.powf((p.env_amount * fenv + lfo * p.lfo_cutoff + p.key_track * (note - 60.0)) / 12.0);
+            // softer notes are darker as well as quieter (vel_cutoff semitones at the softest)
+            let cut = p.cutoff * 2f64.powf((p.env_amount * fenv + lfo * p.lfo_cutoff + p.key_track * (note - 60.0) + p.vel_cutoff * (v.vel - 1.0)) / 12.0);
             if p.filter_type != FilterMode::Off {
                 for st in 0..2 {
                     for ch in 0..2 {
