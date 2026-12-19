@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { MidiButton, MidiPanel } from './Midi';
 import { ActionIcon, Avatar, Badge, Box, Button, Divider, Drawer, Group, Indicator, Menu, Popover, Stack, Switch, Text, TextInput, Tooltip, UnstyledButton } from '@mantine/core';
 import { useLocation } from 'wouter';
 import { spotlight } from '@mantine/spotlight';
@@ -95,7 +96,7 @@ function Transport({ big }: { big?: boolean }) {
           {playing ? <IconPlayerPauseFilled size={ic} /> : <IconPlayerPlayFilled size={ic} style={{ marginLeft: 1 }} />}
         </ActionIcon>
       </Tooltip>
-      <Tooltip label="Record onto the selected audio track (R)"><ActionIcon size={sz} className={'rec' + (recording ? ' on' : '')} onClick={toggleRecord} aria-label="Record" aria-pressed={recording}><span className="rec-dot" /></ActionIcon></Tooltip>
+      <Tooltip label="Record onto the selected track: a MIDI keyboard on an instrument track, the microphone on an audio track (R)"><ActionIcon size={sz} className={'rec' + (recording ? ' on' : '')} onClick={toggleRecord} aria-label="Record" aria-pressed={recording}><span className="rec-dot" /></ActionIcon></Tooltip>
       <Tooltip label="Loop the selected clip, or the whole song"><ActionIcon size={sz} className={'tgl' + (loop ? ' on' : '')} onClick={toggleLoop} aria-label="Loop" aria-pressed={loop}><IconRepeat size={ic} /></ActionIcon></Tooltip>
     </div>
   );
@@ -232,6 +233,8 @@ export function Header({ mobile }: { mobile: boolean }) {
             </Group>
             <Stack gap={4}><Text className="label">Listening volume</Text><MonitorVolume wide /></Stack>
             <Divider />
+            <Stack gap={6}><Text className="label">MIDI</Text><MidiPanel /></Stack>
+            <Divider />
             <Stack gap={4}>
               <Button variant="subtle" color="gray" justify="flex-start" leftSection={<IconLayoutGrid size={17} />} onClick={() => { setMenu(false); go('/'); }}>Projects</Button>
               <Button variant="subtle" color="gray" justify="flex-start" leftSection={<IconUsers size={17} />} onClick={() => { setMenu(false); set({ sharing: pid }); }}>Contributors</Button>
@@ -254,6 +257,7 @@ export function Header({ mobile }: { mobile: boolean }) {
       <div className="hdr-side"><Brand /></div>
       <div className="hdr-center"><Transport /><Display /></div>
       <div className="hdr-side hdr-right">
+        <MidiButton />
         <Listen />
         <Share />
         <More />

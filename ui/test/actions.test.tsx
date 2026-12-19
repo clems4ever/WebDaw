@@ -160,34 +160,11 @@ describe('socket', () => {
       expect(server.sentOfType('note')[1]).toMatchObject({ pitch: 60, on: false });
     } finally { vi.useRealTimers(); }
   });
-  test('MIDI keys play the selected instrument', async () => {
-    let access: any;
-    const input = { onmidimessage: null as any };
-    (navigator as any).requestMIDIAccess = async () => (access = { inputs: new Map([['a', input]]), onstatechange: null });
-    await A.enableMidi();
-    expect(access.onstatechange).toBeTypeOf('function');
-    set({ sel: { track: 'bass', clip: null } });
-    input.onmidimessage({ data: new Uint8Array([0x90, 64, 100]) });
-    input.onmidimessage({ data: new Uint8Array([0x80, 64, 0]) });
-    input.onmidimessage({ data: null });
-    input.onmidimessage({ data: new Uint8Array([0xb0, 1, 1]) });
-    expect(server.sentOfType('note').map((m) => m.on)).toEqual([true, false]);
-    (navigator as any).requestMIDIAccess = async () => { throw new Error('denied'); };
-    await A.enableMidi();
-    await until(() => notes().some((t) => t.includes('refused')));
-    (navigator as any).requestMIDIAccess = undefined;
-    await A.enableMidi();
-    await until(() => notes().some((t) => t.includes('no Web MIDI')));
-    (navigator as any).requestMIDIAccess = async () => ({ inputs: new Map(), onstatechange: null });
-    await A.enableMidi();
-    await until(() => notes().some((t) => t.includes('no input device')));
-    (navigator as any).requestMIDIAccess = undefined;
-  });
-});
-
-describe('audio and transport', () => {
+  // MIDI input is tested in midi.test.tsx
   test('audio on and off', async () => {
-    A.connect(); await until(() => get().connected);
+    A.audioOff(); // from off, whatever earlier tests left
+    // a new socket: wait for it to open ("connected" is still true from the one it replaces)
+    A.connect(); await until(() => live.ws?.readyState === 1);
     await Promise.all([A.audioOn(), A.audioOn()]);
     expect(get().audioOn).toBe(true);
     expect(server.sentOfType('audio')).toEqual([{ type: 'audio', on: true }]);
@@ -447,7 +424,7 @@ describe('peaks, render, import', () => {
 describe('recording', () => {
   const mic = () => { const t = { stop: vi.fn() }; (navigator.mediaDevices as any).getUserMedia = async () => ({ getTracks: () => [t] }); return t; };
   test('needs an audio track and a microphone', async () => {
-    await A.startRecord(); await until(() => notes().some((t) => t.includes('Select an audio track to record')));
+    await A.startRecord(); await until(() => notes().some((t) => t.includes('Select a track to record onto')));
     set({ sel: { track: 'vox', clip: null } });
     (navigator.mediaDevices as any).getUserMedia = undefined;
     await A.startRecord(); await until(() => notes().some((t) => t.includes('only allow it over HTTPS')));

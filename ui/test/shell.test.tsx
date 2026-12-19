@@ -34,7 +34,8 @@ describe('header', () => {
     // no back-to-start button: Home does it
     expect(document.querySelector('[aria-label="Back to the start"]')).toBeNull();
     (await btn('Loop')).click(); await until(() => get().loop);
-    (await btn('Record')).click(); await until(() => notes().some((t) => t.includes('Select an audio track')));
+    set({ sel: { track: null, clip: null } });
+    (await btn('Record')).click(); await until(() => notes().some((t) => t.includes('Select a track to record onto')));
     // editing and tools live in the "More" menu
     const more = async (item: string) => { (await btn('More')).click(); (await btn(new RegExp('^' + item))).click(); };
     await more('Undo'); await until(() => server.calls.some((c) => c.song === '/undo'));
@@ -343,7 +344,8 @@ describe('help and shortcuts', () => {
     key('Delete'); await until(() => server.lastCommand()?.cmd === 'remove_clip' && server.commands.filter((c) => c.cmd === 'remove_clip').length === 2);
     set({ view: { ppb: 22, scrollX: 500, free: true } });
     key('Home'); expect(get().view.scrollX).toBe(0);
-    key('r'); await until(() => notes().some((t) => t.includes('Select an audio track')));
+    set({ sel: { track: null, clip: null } });
+    key('r'); await until(() => notes().some((t) => t.includes('Select a track to record onto')));
     key('?'); await until(() => document.body.textContent!.includes('Gestures & shortcuts'));
     // with a dialog open, keys are left alone
     const n = server.calls.length; key(' '); await tick(30);

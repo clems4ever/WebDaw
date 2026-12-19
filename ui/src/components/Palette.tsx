@@ -5,8 +5,9 @@ import { Kbd, Text } from '@mantine/core';
 import { Spotlight, type SpotlightActionData } from '@mantine/spotlight';
 import { IconSearch } from '@tabler/icons-react';
 import { get, set, useDaw } from '../state/store';
+import { connectMidi } from '../state/midi';
 import {
-  addTrack, transportCall, cmd, copyClip, doRender, duplicateClip, enableMidi, findClip, importAudio, openComment, pasteClip, play, redo, selectionTarget,
+  addTrack, transportCall, cmd, copyClip, doRender, duplicateClip, findClip, importAudio, openComment, pasteClip, play, redo, selectionTarget,
   setCommentsOpen, setTab, setWebhook, splitClip, stop, toggleClipMute, toggleLoop, toggleRecord, track, undo, zoomToFit, arrangeWidth,
 } from '../state/actions';
 import { errMsg, toast } from '../lib/ui';
@@ -28,7 +29,7 @@ function actions(): A[] {
     { name: 'Add drum track', group: 'Tracks', run: () => addTrack('drums') }, { name: 'Add audio track', group: 'Tracks', run: () => addTrack('audio') }, { name: 'Add bus track', group: 'Tracks', run: () => addTrack('bus') },
     { name: 'Import audio (WAV) to selected audio track', run: importAudio },
     { name: s.recording ? 'Stop recording' : 'Record microphone to selected audio track', hint: 'R', run: toggleRecord },
-    { name: 'Enable MIDI keyboard input (plays the selected instrument track)', run: enableMidi },
+    { name: 'Connect MIDI keyboards and controllers (they play the selected instrument track)', run: () => connectMidi() },
     { name: 'Stop all sound (panic)', run: () => transportCall({ action: 'panic' }) },
     { name: 'Zoom to fit song', run: () => zoomToFit(arrangeWidth()) },
   ];

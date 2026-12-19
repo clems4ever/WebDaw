@@ -7,6 +7,7 @@ import { askText, confirm, errMsg, toast } from '../lib/ui';
 import { pushMeters } from '../lib/meters';
 import { binary, client, ok } from '../api/client';
 import { bumpRedraw, emitProbe, emitReconnect, get, live, nkey, set } from './store';
+import { midiRecording, startMidiRecord, stopMidiRecord } from './midi';
 
 // ---------------------------------------------------------------- lookups
 export const project = () => get().project;
@@ -116,6 +117,7 @@ export function connect() {
       const loop = ev.loop || null, cur = get().loop;
       if (was !== ev.playing || JSON.stringify(loop) !== JSON.stringify(cur)) set((s) => ({ playing: ev.playing, loop, view: was !== ev.playing ? { ...s.view, free: false } : s.view }));
       if (was && !ev.playing && rec.on && rec.frames) stopRecord();
+      if (was && !ev.playing && midiRecording()) stopMidiRecord();
     } else if (ev.type === 'probe') {
       emitProbe(ev);
     } else if (ev.type === 'project' || ev.type === 'resync') {
@@ -444,10 +446,15 @@ export function importAudio() {
 
 // -------------------------------------------------------------- recording
 const rec = { on: false, chunks: [] as Float32Array[][], frames: 0, stream: null as MediaStream | null, src: null as MediaStreamAudioSourceNode | null, startTick: null as number | null, track: '' };
-export const toggleRecord = () => (rec.on ? stopRecord() : startRecord());
+// the record button: notes from MIDI onto an instrument track, sound from the microphone onto an audio track
+export const toggleRecord = () => {
+  if (rec.on) return stopRecord();
+  if (midiRecording()) return stopMidiRecord();
+  return track(get().sel.track)?.kind === 'instrument' ? startMidiRecord() : startRecord();
+};
 export async function startRecord() {
   const t = track(get().sel.track);
-  if (!t || t.kind !== 'audio') { toast('Select an audio track to record onto (add one with “+ Audio”).'); return; }
+  if (!t || t.kind !== 'audio') { toast('Select a track to record onto: an audio track for the microphone, an instrument track for a MIDI keyboard.'); return; }
   if (!navigator.mediaDevices?.getUserMedia) { toast('The microphone is not available here: browsers only allow it over HTTPS or on localhost.', 'err', 8000); return; }
   try {
     await audioOn(); if (!live.audio) return;
@@ -491,27 +498,6 @@ export async function stopRecord() {
     if (r?.[0]?.clip) { selectClip(r[0].clip); setTab('roll'); toast(h(Fragment, null, `Recorded ${(rec.frames / sr).toFixed(1)} s to `, h('b', null, d.path), '. Alt-drag the clip to nudge its timing if needed.')); }
   } catch (e) { toast('Saving the recording failed: ' + errMsg(e), 'err', 8000); }
   rec.chunks = [];
-}
-
-// -------------------------------------------------------------- MIDI input
-export async function enableMidi() {
-  const nav = navigator as Navigator & { requestMIDIAccess?: () => Promise<MIDIAccess> };
-  if (!nav.requestMIDIAccess) { toast('This browser has no Web MIDI support.', 'err'); return; }
-  try {
-    const access: MIDIAccess = await nav.requestMIDIAccess();
-    const hook = () => { let n = 0; for (const inp of access.inputs.values()) { inp.onmidimessage = onMidi; n++; } return n; };
-    access.onstatechange = hook; const n = hook();
-    toast(n ? `MIDI input on (${n} device${n > 1 ? 's' : ''}). Keys play the selected instrument track.` : 'MIDI is enabled, but no input device is connected yet.');
-  } catch (e) { toast('MIDI access was refused: ' + errMsg(e), 'err'); }
-}
-function onMidi(e: { data: Uint8Array | null }) {
-  if (!e.data) return;
-  const [status, pitch, vel] = e.data; const type = status & 0xf0;
-  const t = track(get().sel.track);
-  if (!t || t.kind !== 'instrument' || (type !== 0x90 && type !== 0x80)) return;
-  const on = type === 0x90 && vel > 0;
-  if (on) audioOn();
-  wsSend({ type: 'note', track: t.id, pitch, velocity: vel, on });
 }
 
 // ---------------------------------------------------------------- comments
