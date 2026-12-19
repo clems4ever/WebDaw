@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { chromium } from 'playwright';
-import { compare, engine, everything, peak, ROOT, SR, WASM } from './helpers.mjs';
+import { compare, DEMO, engine, everything, peak, ROOT, SR, WASM } from './helpers.mjs';
 
 let server, base, browser, page;
 
@@ -154,7 +154,7 @@ test('in real time, the worklet keeps up and answers the transport, notes and st
 });
 
 test('in Chromium, the engine runs several times faster than real time', async () => {
-  const project = readFileSync(join(ROOT, 'projects/neon-drive/project.json'), 'utf8');
+  const project = readFileSync(join(DEMO, 'project.json'), 'utf8');
   const r = await page.evaluate(async ({ project }) => {
     const { DawEngine } = await import('/js/engine.js');
     const e = await DawEngine.create(await WebAssembly.compileStreaming(fetch('/daw.wasm')), 48000);

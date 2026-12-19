@@ -10,6 +10,8 @@ export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 export const WASM = process.env.DAW_WASM ?? join(ROOT, 'target/wasm32-unknown-unknown/release/daw_wasm.wasm');
 export const DAW = process.env.DAW_BIN ?? join(ROOT, 'target/release/daw');
 export const SR = 48000;
+/** The demo song (built-in devices, no audio files), kept with the tests: projects/ is not in git. */
+export const DEMO = join(ROOT, 'wasm/test/fixtures/neon-drive');
 
 let compiled;
 export async function module() {

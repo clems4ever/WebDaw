@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { DawEngine, utf8Decode, utf8Encode } from '../js/engine.js';
-import { compare, db, engine, everything, module, peak, renderNative, rms, ROOT, songEnd, SR, tmp, writeProject } from './helpers.mjs';
+import { compare, db, engine, everything, module, peak, renderNative, rms, DEMO, songEnd, SR, tmp, writeProject } from './helpers.mjs';
 
 // Native code calls the system's maths library (sin, exp, tanh...) and WebAssembly carries its
 // own port of one; they can differ in the last bit of a result. This is how far that may move
@@ -23,7 +23,7 @@ test('the module needs nothing from its host: no imports at all', async () => {
 });
 
 test('the demo song renders the same in WebAssembly as natively (2x is checked on the next project)', async () => {
-  const dir = join(ROOT, 'projects/neon-drive');
+  const dir = DEMO;
   const project = JSON.parse(readFileSync(join(dir, 'project.json'), 'utf8'));
   for (const oversample of [1]) {
     const native = renderNative(dir, { oversample });
@@ -78,7 +78,7 @@ test('a project using every built-in device and source renders the same', async 
 // identical results; others move the control-rate updates (automation, envelopes) by a few
 // samples, a difference around -90 dBFS.
 test('playing block by block, as an AudioWorklet does, sounds like one long render', async () => {
-  const dir = join(ROOT, 'projects/neon-drive');
+  const dir = DEMO;
   const project = readFileSync(join(dir, 'project.json'), 'utf8');
   const secs = 6;
   const play = async (block) => {
@@ -106,7 +106,7 @@ test('playing block by block, as an AudioWorklet does, sounds like one long rend
 
 test('transport: play, stop, seek, position and loop', async () => {
   const e = await engine();
-  e.load(readFileSync(join(ROOT, 'projects/neon-drive/project.json'), 'utf8'));
+  e.load(readFileSync(join(DEMO, 'project.json'), 'utf8'));
   assert.equal(e.position(), 0);
   e.process(4800);
   assert.equal(e.position(), 0, 'stopped: the playhead stays');
@@ -206,7 +206,7 @@ test('sessions are independent and can be freed', async () => {
 });
 
 test('fast enough for real time, with room to spare', async () => {
-  const dir = join(ROOT, 'projects/neon-drive');
+  const dir = DEMO;
   const project = JSON.parse(readFileSync(join(dir, 'project.json'), 'utf8'));
   const e = await engine();
   e.load(project);
