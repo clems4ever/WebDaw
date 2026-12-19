@@ -6,6 +6,10 @@
 //   const node = new AudioWorkletNode(ctx, 'daw-engine', { numberOfInputs: 0, outputChannelCount: [2],
 //     processorOptions: { module, project } });   // module: a compiled WebAssembly.Module
 //
+// With processorOptions.preparedAudio it never decodes audio itself (seconds of work that would
+// stop playback): it asks for what it lacks with {type:'need-audio', items:[{path, stretch}]} and
+// takes {type:'audio', entries:[{key, sampleRate, frames}]} prepared by /engine/audio-worker.js.
+//
 // Messages to it: {type:'load', project} (JSON text), {type:'file', path, bytes},
 // {type:'play', on}, {type:'seek', tick}, {type:'loop', range}, {type:'note', track, pitch,
 // velocity, on}, {type:'param', device, name, value}, {type:'track', track, revision, volume_db,
@@ -21,6 +25,9 @@ class DawProcessor extends AudioWorkletProcessor {
     super();
     const o = options.processorOptions || {};
     this.engine = DawEngine.createSync(o.module, sampleRate);
+    // the page prepares audio in a worker and hands it over: never decode here
+    this.prepared = !!o.preparedAudio;
+    if (this.prepared) this.engine.preparedOnly(true);
     for (const [path, bytes] of Object.entries(o.files ?? {})) this.engine.addFile(path, bytes);
     if (o.project) this.load(o.project);
     // the first blocks pay for one-time set-up (tables, the JIT warming up): spend that here,
@@ -34,8 +41,18 @@ class DawProcessor extends AudioWorkletProcessor {
 
   load(project) {
     this.engine.load(project);
-    const missing = this.engine.missingFiles();
-    if (missing.length) this.port.postMessage({ type: 'missing', files: missing });
+    this.askForAudio();
+  }
+
+  /** Tell the page which audio the project needs and this engine lacks. */
+  askForAudio() {
+    if (this.prepared) {
+      const items = this.engine.missingAudio();
+      if (items.length) this.port.postMessage({ type: 'need-audio', items });
+    } else {
+      const missing = this.engine.missingFiles();
+      if (missing.length) this.port.postMessage({ type: 'missing', files: missing });
+    }
   }
 
   message(m) {
@@ -44,6 +61,7 @@ class DawProcessor extends AudioWorkletProcessor {
       switch (m.type) {
         case 'load': this.load(m.project); break;
         case 'file': e.addFile(m.path, m.bytes); break;
+        case 'audio': for (const a of m.entries) e.importAudio(a.key, a.frames, a.sampleRate); break;
         case 'play': e.play(m.on); this.playing = !!m.on; this.report(); break;
         case 'seek': e.seek(m.tick); this.report(); break;
         case 'loop': e.setLoop(m.range); break;

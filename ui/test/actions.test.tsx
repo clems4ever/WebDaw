@@ -150,8 +150,28 @@ describe('socket', () => {
     await until(() => posted(node, 'file').length === 1);
     expect(posted(node, 'file')[0]).toMatchObject({ type: 'file', path: 'audio/take.wav' });
     expect(server.calls.filter((c) => c.song === '/file' && c.path.includes('take.wav'))).toHaveLength(1);
+    // the player asks for audio it lacks: a worker prepares it (never the audio thread), once
+    // however often it is asked meanwhile, and the player is handed the result
+    expect(engineNode().port.posted.length).toBeGreaterThan(0);
+    const workers = FakeWorker.all.length;
+    node.port.onmessage!({ data: { type: 'need-audio', items: [{ path: 'audio/take.wav', stretch: 1 }, { path: 'audio/take.wav', stretch: 1.5 }] } } as MessageEvent);
+    node.port.onmessage!({ data: { type: 'need-audio', items: [{ path: 'audio/take.wav', stretch: 1 }] } } as MessageEvent);
+    await until(() => posted(node, 'audio').length === 1);
+    expect(FakeWorker.all.length).toBe(workers + 1);
+    const job = FakeWorker.all.at(-1)!;
+    expect(job.url).toBe('/engine/audio-worker.js');
+    expect(Object.keys(job.posted[0].files)).toEqual(['audio/take.wav']);
+    expect(job.posted[0].sampleRate).toBe(FakeAudioContext.last!.sampleRate);
+    expect(posted(node, 'audio')[0].entries.map((x: { key: string }) => x.key)).toEqual(['audio/take.wav']);
+    expect(job.terminated).toBe(true);
+    // a file the server does not have: nothing to prepare, nothing handed over
+    node.port.onmessage!({ data: { type: 'need-audio', items: [{ path: 'audio/gone.wav', stretch: 1 }] } } as MessageEvent);
+    await tick(50);
+    expect(posted(node, 'audio')).toHaveLength(1);
     node.port.onmessage!({ data: { type: 'error', message: 'oops' } } as MessageEvent); // only logged
     // edits reach the engine as the project changes
+    // the player is started in prepared-audio mode
+    expect(node.opts.processorOptions.preparedAudio).toBe(true);
     const loads = posted(node, 'load').length;
     set({ project: { ...get().project!, revision: 42 } });
     expect(posted(node, 'load').length).toBe(loads + 1);
