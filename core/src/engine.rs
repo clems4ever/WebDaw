@@ -11,6 +11,7 @@ use crate::model::*;
 use crate::time::PPQ;
 use std::collections::HashMap;
 use std::f64::consts::PI;
+use crate::files::{Dir, Files};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -191,7 +192,7 @@ struct Ev {
 pub struct Engine {
     pub sr: f64,
     project: Arc<Project>,
-    dir: PathBuf,
+    files: Arc<dyn Files>,
     tracks: Vec<Option<RtTrack>>,
     order: Vec<usize>,
     master: usize,
@@ -211,11 +212,17 @@ pub struct Engine {
 }
 
 impl Engine {
+    /// An engine reading the project's files from its folder.
     pub fn new(sr: f64, dir: PathBuf) -> Engine {
+        Engine::with_files(sr, Arc::new(Dir(dir)))
+    }
+
+    /// An engine reading the project's files from `files` (in memory, in the browser).
+    pub fn with_files(sr: f64, files: Arc<dyn Files>) -> Engine {
         Engine {
             sr,
             project: Arc::new(Project::new("empty")),
-            dir,
+            files,
             tracks: vec![],
             order: vec![],
             master: 0,
@@ -360,21 +367,18 @@ impl Engine {
     /// The saved plugin state a device refers to, read from the project folder.
     fn load_state(&self, d: &crate::model::Device) -> Option<Vec<u8>> {
         let path = d.state.as_ref()?;
-        match std::fs::read(self.dir.join(path)) {
-            Ok(bytes) => Some(bytes),
-            Err(e) => {
-                eprintln!("{}: cannot read the patch state {path}: {e}; the plugin keeps its starting sound", d.id);
-                None
-            }
+        let bytes = self.files.bytes(path);
+        if bytes.is_none() {
+            eprintln!("{}: cannot read the patch state {path}; the plugin keeps its starting sound", d.id);
         }
+        bytes
     }
 
     fn load_audio(&mut self, path: &str) -> Option<Arc<AudioData>> {
         if let Some(a) = self.audio.get(path) {
             return a.clone();
         }
-        let full = self.dir.join(path);
-        let loaded = load_shared(&full, self.sr);
+        let loaded = self.files.audio(path, self.sr);
         self.audio.insert(path.to_string(), loaded.clone());
         loaded
     }
@@ -716,12 +720,16 @@ impl Engine {
                         process_track(rt, pt, &ctx);
                     }
                 };
+                #[cfg(feature = "native")]
                 if taken.len() > 1 {
                     use rayon::prelude::*;
                     taken.par_iter_mut().for_each(work);
                 } else {
                     taken.iter_mut().for_each(work);
                 }
+                // the browser's audio thread is one thread
+                #[cfg(not(feature = "native"))]
+                taken.iter_mut().for_each(work);
             }
             for (i, rt) in taken {
                 if let Some(o) = rt.out.filter(|_| rt.out_open) {
@@ -778,7 +786,7 @@ fn process_track(rt: &mut RtTrack, pt: &Track, ctx: &BlockCtx) {
     if rt.is_key && rt.pre.len() < ctx.n {
         rt.pre.resize(ctx.n, [0.0; 2]);
     }
-    let started = std::time::Instant::now();
+    let started = crate::clock::Stopwatch::start();
     let mut peak = [0.0f64; 2];
     let mut o = 0;
     while o < ctx.n {
@@ -789,7 +797,7 @@ fn process_track(rt: &mut RtTrack, pt: &Track, ctx: &BlockCtx) {
         o += n;
     }
     rt.peak = peak;
-    rt.cpu += started.elapsed().as_secs_f64();
+    rt.cpu += started.secs();
 }
 
 /// Render frames [o, o + n) of the chunk: source, effects, fader, compensation delay, meter.
@@ -1007,26 +1015,6 @@ fn seamless_edges(track: &Track, clip: &crate::model::Clip, tempo: f64) -> (bool
         }
     }
     (before, after)
-}
-
-/// Decode a file and convert it to the engine rate, once per process: the live engine and
-/// every render share the result. A file that changes on disk is read again.
-fn load_shared(full: &std::path::Path, sr: f64) -> Option<Arc<AudioData>> {
-    type Key = (PathBuf, u64);
-    type Cache = std::sync::Mutex<HashMap<Key, (std::time::SystemTime, Arc<AudioData>)>>;
-    static CACHE: std::sync::OnceLock<Cache> = std::sync::OnceLock::new();
-    let cache = CACHE.get_or_init(Default::default);
-    let mtime = std::fs::metadata(full).and_then(|m| m.modified()).ok()?;
-    let key = (full.to_path_buf(), sr.to_bits());
-    if let Some((t, data)) = cache.lock().unwrap().get(&key) {
-        if *t == mtime {
-            return Some(data.clone());
-        }
-    }
-    let (frames, file_sr) = crate::wav::read(full).ok()?;
-    let data = Arc::new(AudioData { frames: resample(&frames, file_sr as f64, sr), sample_rate: sr });
-    cache.lock().unwrap().insert(key, (mtime, data.clone()));
-    Some(data)
 }
 
 /// Cache key for a time-stretched copy of an audio file.

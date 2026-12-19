@@ -1,0 +1,4 @@
+# The browser engine uses WebAssembly SIMD (every current browser has it): the compiler
+# vectorizes the DSP loops with it. Plain IEEE operations, so results do not change.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "target-feature=+simd128"]

@@ -164,6 +164,12 @@ daw call render --project <id> '{}'      # writes a WAV and returns loudness, pe
   WAVs is mapped from the note names and layers in its file names), EQ,
   compressor, reverb, delay, chorus, saturator (4× oversampled), filter, stereo width, gain,
   lookahead limiter.
+- **The engine in the browser** (groundwork, not yet used by the app): the model, commands
+  and engine live in `core/` (crate `daw-core`), which builds natively and for
+  `wasm32-unknown-unknown`. `wasm/` wraps it as a WebAssembly module with no imports at all
+  (it cannot reach the network, files or the page), with a JavaScript wrapper
+  (`wasm/js/engine.js`) and an AudioWorklet (`wasm/js/worklet.js`). Built-in devices only:
+  CLAP plugins are native code and stay on the server.
 - **Export**: WAV at 16/24-bit or 32-bit float with TPDF dither, optional 2× or 4× engine
   oversampling, FLAC and MP3 through ffmpeg, stems. Loudness (EBU R128) and true peak are
   measured on every render, and the result is trimmed so true peak never exceeds the master
@@ -287,7 +293,21 @@ shown in the dialog, which keeps the text.
 ```sh
 cargo test --release --workspace         # engine, CLAP hosting, the HTTP API (signing in through tools/fake-google)
 cd ui && npm test                        # the web interface, in headless Chromium (see ui/README.md)
+
+# the browser engine
+cargo build --release --bin daw && cargo build --release -p daw-wasm --target wasm32-unknown-unknown
+cd wasm && npm test                      # against the native engine in Node, then in Chromium's AudioWorklet
 ```
+
+The browser engine's tests compare it with the native one sample by sample. They render the
+demo song, and a project that uses every built-in device, audio clips, sampler zones, sends,
+sidechain and automation, with `daw render`, and the same projects in WebAssembly. The
+WebAssembly renders are bit-identical, or within -144 dBFS where the two maths libraries round
+a result differently. Playing in 128-frame blocks, as an AudioWorklet does, matches one long
+render. Chromium then plays it in a real AudioWorklet: offline the output is bit-identical to
+the engine in Node, and in real time it processes every block that is due and answers the
+transport, notes and stats. On the 14-track demo song one thread runs about 6x faster than
+real time (99.9% of 2.67 ms blocks under 0.8 ms).
 
 `tests/api.rs` runs the server end to end: Google sign-in through `tools/fake-google` (redirect,
 callback, forged state, unknown code, unverified email, expiry), projects and roles,

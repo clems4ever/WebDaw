@@ -268,12 +268,10 @@ dependencies = [
  "axum",
  "base64",
  "bytes",
- "clap-sys",
+ "daw-core",
  "fake-google",
  "futures-util",
- "libloading",
  "png",
- "rayon",
  "rusqlite",
  "serde",
  "serde_json",
@@ -283,6 +281,26 @@ dependencies = [
  "tower",
  "tower-http",
  "ureq",
+]
+
+[[package]]
+name = "daw-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap-sys",
+ "libloading",
+ "rayon",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "daw-wasm"
+version = "0.1.0"
+dependencies = [
+ "daw-core",
+ "serde_json",
 ]
 
 [[package]]

@@ -2,6 +2,7 @@
 
 use crate::dsp::{decimate, Frame};
 use crate::engine::Engine;
+use crate::files::{Dir, Files};
 use crate::model::{Project, TrackKind};
 use std::path::Path;
 use std::sync::Arc;
@@ -47,7 +48,13 @@ pub struct Rendered {
     pub sample_rate: u32,
 }
 
+/// Render a project whose files are in the folder `dir`.
 pub fn render(project: &Project, dir: &Path, opts: &RenderOpts) -> Rendered {
+    render_with(project, Arc::new(Dir(dir.to_path_buf())), opts)
+}
+
+/// Render a project whose files come from `files` (in memory, in the browser).
+pub fn render_with(project: &Project, files: Arc<dyn Files>, opts: &RenderOpts) -> Rendered {
     let mut proj = project.clone();
     if !opts.tracks.is_empty() {
         // a stem is the mix with exactly these tracks soloed (a soloed bus brings what feeds it)
@@ -68,8 +75,8 @@ pub fn render(project: &Project, dir: &Path, opts: &RenderOpts) -> Rendered {
     let out_sr = opts.sample_rate.unwrap_or(proj.sample_rate);
     let os = opts.oversample.clamp(1, 4);
     let sr = out_sr as f64 * os as f64;
-    let t0 = std::time::Instant::now();
-    let mut engine = Engine::new(sr, dir.to_path_buf());
+    let t0 = crate::clock::Stopwatch::start();
+    let mut engine = Engine::with_files(sr, files);
     engine.sync(Arc::new(proj));
     let spt = engine.samples_per_tick();
     let start = (opts.from as f64 * spt).round() as i64;
@@ -93,9 +100,10 @@ pub fn render(project: &Project, dir: &Path, opts: &RenderOpts) -> Rendered {
     }
     // drop the graph's own delay so the file starts exactly at `from`
     let frames = &buf[latency..];
-    let t1 = std::time::Instant::now();
+    let engine_secs = t0.secs();
     let mut frames = if os > 1 { decimate(frames, os) } else { frames.to_vec() };
-    let t2 = std::time::Instant::now();
+    let decimate_secs = t0.secs() - engine_secs;
+    let t2 = crate::clock::Stopwatch::start();
     // A limiter that ends the master chain promises a ceiling. Limiting happens at the engine
     // rate, and decimation or inter-sample peaks can overshoot it slightly, so the finished
     // file is trimmed by a constant gain until its true peak honours the ceiling.
@@ -117,7 +125,7 @@ pub fn render(project: &Project, dir: &Path, opts: &RenderOpts) -> Rendered {
         for (id, secs) in engine.cpu() {
             eprintln!("  {id}: {secs:.2}s");
         }
-        eprintln!("engine {:.2}s, decimate {:.2}s, true-peak trim {:.2}s", (t1 - t0).as_secs_f64(), (t2 - t1).as_secs_f64(), t2.elapsed().as_secs_f64());
+        eprintln!("engine {:.2}s, decimate {:.2}s, true-peak trim {:.2}s", engine_secs, decimate_secs, t2.secs());
     }
     Rendered { frames, sample_rate: out_sr }
 }
