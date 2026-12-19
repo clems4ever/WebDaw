@@ -8,8 +8,8 @@ import { useSyncExternalStore } from 'react';
 import type { Device, DeviceSpec, ParamSpec, Track } from '../../lib/types';
 import { isLog } from '../../lib/params';
 import { clamp, pitchName, trim } from '../../lib/util';
-import { cmd, wsSend } from '../../state/actions';
-import { localParams } from '../../state/local';
+import { cmd } from '../../state/actions';
+import { engineParams } from '../../state/engine';
 
 export const TITLES: Record<string, string> = { eq: 'EQ', compressor: 'Compressor', reverb: 'Reverb', delay: 'Delay', chorus: 'Chorus', saturator: 'Saturator', limiter: 'Limiter', filter: 'Filter', width: 'Stereo width', gain: 'Gain', synth: 'Synth', drums: 'Drum machine', sampler: 'Sampler' };
 export const FFT_KINDS = ['eq', 'filter', 'synth'];
@@ -87,8 +87,7 @@ export class CardModel {
   begin(names: string[]) { names.forEach((n) => this.hold.add(n)); }
   set(vals: Record<string, number>) {
     Object.assign(this.p, vals);
-    wsSend({ type: 'param', device: this.id, params: vals });
-    localParams(this.id, vals);
+    engineParams(this.id, vals); // heard at once, here; saved on release
     this.emit();
   }
   async end(names: string[]) {
@@ -97,7 +96,7 @@ export class CardModel {
     if (Object.keys(params).length) {
       const res = await cmd({ cmd: 'set_device', device: this.id, params });
       // refused: put the running engine back to the saved values
-      if (!res) { const back = Object.fromEntries(names.map((n) => [n, this.saved(n)])); wsSend({ type: 'param', device: this.id, params: back }); localParams(this.id, back); }
+      if (!res) engineParams(this.id, Object.fromEntries(names.map((n) => [n, this.saved(n)])));
     }
     names.forEach((n) => this.hold.delete(n));
     this.update(this.d);

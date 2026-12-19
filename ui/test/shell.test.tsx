@@ -15,6 +15,7 @@ import * as A from '../src/state/actions';
 import { get, live, runFrame, set } from '../src/state/store';
 import { drag, key, loadSong, renderUI, tick, until } from './render';
 import { PID, server, SONG } from './server';
+import { FakeWorker } from './setup';
 
 const btn = (label: string | RegExp, root: ParentNode = document) => until(() => [...root.querySelectorAll<HTMLElement>('button, [role="button"], [role="tab"], [role="option"]')]
   .find((b) => (typeof label === 'string' ? (b.getAttribute('aria-label') === label || b.textContent?.trim() === label) : label.test(b.getAttribute('aria-label') || b.textContent || ''))));
@@ -40,7 +41,8 @@ describe('header', () => {
     const more = async (item: string) => { (await btn('More')).click(); (await btn(new RegExp('^' + item))).click(); };
     await more('Undo'); await until(() => server.calls.some((c) => c.song === '/undo'));
     set({ canRedo: true }); await more('Redo'); await until(() => server.calls.some((c) => c.song === '/redo'));
-    await more('Export to WAV'); await until(() => server.calls.some((c) => c.song === '/render'));
+    // exported here: rendered by the engine in a worker, not on the server
+    await more('Export to WAV'); await until(() => FakeWorker.all.length === 1);
     await more('Gestures & shortcuts'); await until(() => document.body.textContent!.includes('Press & hold'));
     modals.closeAll(); await until(() => !document.querySelector('.mantine-Modal-content'));
     // live audio is a switch in the headphones popover
@@ -106,7 +108,7 @@ describe('header', () => {
     (await btn(/Audio on/)).click(); await until(() => !get().audioOn);
     (await btn(/Comments/)).click(); await until(() => get().commentsOpen);
     (await btn('Menu')).click(); (await btn('All actions')).click(); await until(() => document.querySelector('.mantine-Spotlight-content')); spotlight.close();
-    (await btn('Menu')).click(); (await btn('Export to WAV')).click(); await until(() => server.calls.some((c) => c.song === '/render'));
+    (await btn('Menu')).click(); (await btn('Export to WAV')).click(); await until(() => FakeWorker.all.length === 1);
     (await btn('Menu')).click(); (await btn(/Gestures/)).click(); await until(() => document.body.textContent!.includes('Press & hold'));
   });
 

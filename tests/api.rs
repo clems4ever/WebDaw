@@ -528,8 +528,10 @@ fn song_endpoints() {
     let png = send("GET", &format!("{}{base}/image", env.url), ada.cookie.as_deref(), &[], None, "");
     assert_eq!(png.header("content-type"), Some("image/png"), "{}", png.body);
     assert_eq!(ada.get(&format!("{base}/image?kind=nope")).status, 400);
+    // the server makes no sound: with no editor open, nothing can render (see the_browser_makes_the_sound)
     let analysis = ada.post(&format!("{base}/analyze"), json!({}));
-    assert_eq!(analysis.status, 200, "{}", analysis.body);
+    assert_eq!(analysis.status, 400, "{}", analysis.body);
+    assert!(analysis.body.contains("no one has this project open"), "{}", analysis.body);
 
     // comments go to the webhook; its receiver reacts with the key it was given
     let received: Arc<Mutex<Vec<Value>>> = Arc::default();
@@ -577,6 +579,108 @@ fn song_endpoints() {
 }
 
 #[test]
+fn the_browser_makes_the_sound() {
+    // The server keeps the song and the shared transport; a browser with the project open renders.
+    // This test plays that browser: a socket that offers to render, renders with the same engine
+    // (natively here) and sends the WAV back.
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
+    let env = start(vec![]);
+    let ada = env.sign_in("ada@example.com");
+    let id = new_project(&ada, "Heard");
+    let base = format!("/api/projects/{id}");
+    let r = ada.post(&format!("{base}/commands"), json!({"commands": [
+        {"cmd": "add_track", "name": "Lead"},
+        {"cmd": "add_clip", "track": "lead", "start": "1.1.0", "length": "1b", "notes": "C4 1.1.0 1/4; E4 1.2.0 1/4"},
+    ]}));
+    assert_eq!(r.status, 200, "{}", r.body);
+    // the project's files, for the engine in the browser
+    let take = wav(0.2);
+    assert_eq!(ada.bytes(&format!("{base}/upload?name=take.wav"), &take).status, 200);
+    let f = send("GET", &format!("{}{base}/file?path=audio/take.wav", env.url), ada.cookie.as_deref(), &[], None, "");
+    assert_eq!((f.status, f.header("content-type")), (200, Some("audio/wav")));
+    assert_eq!(f.header("content-length"), Some(take.len().to_string().as_str()), "the whole file");
+    for bad in [".token", "audio/../.token", "../../daw.sqlite", "audio/missing.wav"] {
+        assert_eq!(ada.get(&format!("{base}/file?path={bad}")).status, 404, "{bad}");
+    }
+    assert_eq!(env.anon().get(&format!("{base}/file?path=audio/take.wav")).status, 401);
+    // render results for jobs that do not exist are refused
+    assert_eq!(ada.bytes(&format!("{base}/render-jobs/r1"), &take).status, 404, "project not open in a browser");
+
+    let ws_url = format!("{}/api/projects/{id}/ws", env.url.replace("http://", "ws://"));
+    let cookie = ada.cookie.clone().unwrap();
+    let (url, data) = (env.url.clone(), env.data.join("projects").join(&id));
+    let connect = |cookie: String, ws_url: String| async move {
+        let mut req = ws_url.as_str().into_client_request().unwrap();
+        req.headers_mut().insert("Cookie", cookie.parse().unwrap());
+        let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+        let hello: Value = match ws.next().await.unwrap().unwrap() {
+            Message::Text(t) => serde_json::from_str(t.as_str()).unwrap(),
+            m => panic!("{m:?}"),
+        };
+        (ws, hello["session"].as_u64().unwrap())
+    };
+    env.rt.block_on(async move {
+        let (mut editor, session) = connect(cookie.clone(), ws_url.clone()).await;
+        let (mut other, _) = connect(cookie.clone(), ws_url.clone()).await;
+        editor.send(Message::Text(json!({"type": "renderer"}).to_string().into())).await.unwrap();
+        // a note played live in one browser is relayed to the others, who play it themselves
+        editor.send(Message::Text(json!({"type": "note", "track": "lead", "pitch": 64, "velocity": 90, "on": true}).to_string().into())).await.unwrap();
+        loop {
+            let Message::Text(t) = tokio::time::timeout(Duration::from_secs(5), other.next()).await.unwrap().unwrap().unwrap() else { continue };
+            let v: Value = serde_json::from_str(t.as_str()).unwrap();
+            if v["type"] == "note" {
+                assert_eq!((v["track"].as_str(), v["pitch"].as_u64(), v["on"].as_bool(), v["from"].as_u64()), (Some("lead"), Some(64), Some(true), Some(session)));
+                break;
+            }
+        }
+        // the editor answers the render jobs handed to it
+        let (u, d, c) = (url.clone(), data.clone(), cookie.clone());
+        tokio::spawn(async move {
+            while let Some(Ok(m)) = editor.next().await {
+                let Message::Text(t) = m else { continue };
+                let v: Value = serde_json::from_str(t.as_str()).unwrap();
+                if v["type"] != "render_job" || v["session"].as_u64() != Some(session) {
+                    continue;
+                }
+                let (u, d, c) = (u.clone(), d.clone(), c.clone());
+                tokio::task::spawn_blocking(move || {
+                    let project: daw::model::Project = serde_json::from_str(&std::fs::read_to_string(d.join("project.json")).unwrap()).unwrap();
+                    let opts = daw::render::RenderOpts {
+                        from: v["from"].as_i64().unwrap(), to: v["to"].as_i64().unwrap(), tail: v["tail"].as_f64().unwrap(),
+                        oversample: v["oversample"].as_u64().unwrap() as usize, sample_rate: v["sample_rate"].as_u64().map(|x| x as u32),
+                        tracks: vec![], dry_master: v["dry_master"].as_bool().unwrap(),
+                    };
+                    let r = daw::render::render(&project, &d, &opts);
+                    let bytes = daw::wav::encode(&r.frames, r.sample_rate, daw::wav::BitDepth::F32, false);
+                    let job = v["id"].as_str().unwrap();
+                    let res = send("POST", &format!("{u}/api/projects/{}/render-jobs/{job}", d.file_name().unwrap().to_str().unwrap()), Some(&c), &[], Some(&bytes), "audio/wav");
+                    assert_eq!(res.status, 204, "{}", res.body);
+                });
+            }
+        });
+        let (u, c) = (url.clone(), cookie.clone());
+        let base2 = base.clone();
+        tokio::task::spawn_blocking(move || {
+            let an = send("POST", &format!("{u}{base2}/analyze"), Some(&c), &[], Some(b"{}"), "application/json");
+            assert_eq!(an.status, 200, "{}", an.body);
+            assert!(an.body.contains("LUFS"), "{}", an.body);
+            let r = send("POST", &format!("{u}{base2}/render"), Some(&c), &[], Some(br#"{"name":"mix","tail":0.1}"#), "application/json");
+            assert_eq!(r.status, 200, "{}", r.body);
+            let file = send("GET", &format!("{u}{base2}/renders/mix.wav"), Some(&c), &[], None, "");
+            assert_eq!((file.status, file.header("content-type")), (200, Some("audio/wav")));
+            // an answer that is not a WAV is refused
+            let bad = send("POST", &format!("{u}{base2}/render-jobs/r999"), Some(&c), &[], Some(b"nope"), "audio/wav");
+            assert_eq!(bad.status, 400);
+            let gone = send("POST", &format!("{u}{base2}/render-jobs/r999"), Some(&c), &[], Some(br#"{"error":"x"}"#), "application/json");
+            assert_eq!(gone.status, 404);
+        })
+        .await
+        .unwrap();
+    });
+}
+
+#[test]
 fn websocket_per_project() {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
@@ -597,9 +701,10 @@ fn websocket_per_project() {
             m => panic!("{m:?}"),
         };
         assert_eq!(hello["type"], "hello");
-        ws.send(Message::Text(json!({"type": "audio", "on": true}).to_string().into())).await.unwrap();
-        // a fader preview, a stale one and malformed ones are taken without complaint
-        for m in [json!({"type": "track", "track": "lead", "revision": 0, "volume_db": -6, "pan": 0.2}), json!({"type": "track", "track": "lead"}), json!({"type": "track", "revision": 1})] {
+        assert!(hello["session"].as_u64().is_some());
+        assert_eq!(hello["transport"]["playing"], false);
+        // messages it does not know (the old audio controls among them) are ignored
+        for m in [json!({"type": "audio", "on": true}), json!({"type": "probe", "devices": []}), json!({"type": "note"}), json!("nonsense")] {
             ws.send(Message::Text(m.to_string().into())).await.unwrap();
         }
         // an edit made elsewhere arrives as an event

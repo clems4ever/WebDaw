@@ -353,6 +353,8 @@ impl Engine {
     pub fn panic(&mut self) {
         for t in self.tracks.iter_mut().flatten() {
             t.pending_off.clear();
+            // what the latency compensation still holds would be heard for a few ms more
+            t.comp.iter_mut().for_each(|d| d.clear());
             if let Some(i) = t.inst.as_mut() {
                 i.dev.reset();
             }

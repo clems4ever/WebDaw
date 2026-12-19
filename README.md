@@ -168,17 +168,24 @@ daw call render --project <id> '{}'      # writes a WAV and returns loudness, pe
   WAVs is mapped from the note names and layers in its file names), EQ,
   compressor, reverb, delay, chorus, saturator (4× oversampled), filter, stereo width, gain,
   lookahead limiter.
-- **The engine in the browser**: notes played live on a MIDI keyboard are heard from the
-  engine running in the browser (about 10 ms from key to sound, instead of the round trip to
-  the server and its audio stream), while the song still streams from the server. It covers
-  built-in instruments and effects; tracks with samples or CLAP plugins go through the server.
-  The model, commands and engine live in `core/` (crate `daw-core`), which builds natively and
-  for `wasm32-unknown-unknown`. `wasm/` wraps it as a WebAssembly module with no imports at all
-  (it cannot reach the network, files or the page), with a JavaScript wrapper
-  (`wasm/js/engine.js`) and an AudioWorklet (`wasm/js/worklet.js`). Built-in devices only:
-  CLAP plugins are native code and stay on the server.
-- **Export**: WAV at 16/24-bit or 32-bit float with TPDF dither, optional 2× or 4× engine
-  oversampling, FLAC and MP3 through ffmpeg, stems. Loudness (EBU R128) and true peak are
+- **All sound is made in the browser.** The server keeps projects, files, libraries and
+  accounts, and keeps everyone in step; it makes no sound. Each listener's browser plays the
+  song with the engine compiled to WebAssembly, in an AudioWorklet: playback, notes played
+  live (about 10 ms from key to sound), controls heard while they move, meters and device
+  displays, and exports. The server holds a shared transport (playing, position, loop) and
+  tells every listener when it moves, and relays notes played live so collaborators hear each
+  other. When an agent asks to hear the song (render, analyze), the server hands the render to
+  an open editor of the project, which renders it with its engine and sends the WAV back; with
+  no editor open, the agent is told to open one. Instruments that run code (agents' plugins,
+  one day) can therefore only run in the browser of someone who chose to open them, never on
+  the server. The model, commands and engine live in `core/` (crate `daw-core`), which builds
+  natively (for `daw render` and the tests) and for `wasm32-unknown-unknown`. `wasm/` wraps it
+  as a WebAssembly module with no imports at all (it cannot reach the network, files or the
+  page), with a JavaScript wrapper (`wasm/js/engine.js`), the player (`wasm/js/worklet.js`) and
+  a render worker (`wasm/js/render-worker.js`).
+- **Export**: rendered in the browser, in a worker, to WAV (24-bit with TPDF dither; agents'
+  renders can ask for 16-bit, 32-bit float, FLAC or MP3, which the server encodes from the WAV
+  the browser sends), optional 2× or 4× engine oversampling, stems. Loudness (EBU R128) and true peak are
   measured on every render, and the result is trimmed so true peak never exceeds the master
   limiter's ceiling.
 - **Audio tracks**: WAV import, recording from the browser microphone, waveforms, gain,
@@ -205,22 +212,23 @@ daw call render --project <id> '{}'      # writes a WAV and returns loudness, pe
   the mixer as a row, and shows what it receives), output routing, pan, fader and meter.
   The Automation tab opens on every lane of the song, stacked under the arrangement on the
   same time axis; double-click a lane to edit it. History with actor names, command palette
-  (Ctrl+K, which also accepts raw JSON commands), live audio streamed from the server,
-  MIDI keyboard input.
+  (Ctrl+K, which also accepts raw JSON commands), the song played in the browser, MIDI
+  keyboard input.
 
-## Live device data
+## The project's WebSocket
 
-The project's WebSocket (`/api/projects/<id>/ws`) carries two extra message types that the device panels use. Neither
-changes the project.
+`/api/projects/<id>/ws` carries what keeps listeners together; no audio travels on it.
 
-- `{"type":"probe","devices":[{"id":"bass/eq","fft":true}]}` asks the server to watch devices.
-  About 25 times a second it then sends `{"type":"probe","devices":[{id, in, out, gr, corr,
-  side, pre, post}]}`: peak level in and out (dB), gain reduction (dB), stereo correlation,
-  share of side energy, and with `fft` the spectrum before and after the device (128 points,
-  20 Hz to 20 kHz, dB). Send an empty list to stop.
-- `{"type":"param","device":"bass/eq","params":{"mid1_freq":900}}` sets parameters on the
-  running engine only, so a control can be heard while it is dragged. The next project change
-  restores the saved values; commit with `set_device` to keep them.
+- From the server: `hello` (the client's `session` and the current `transport`), `transport`
+  (`playing`, `tick`, `loop`) whenever the shared transport moves, `project` after every edit,
+  `note` (a note played live elsewhere, with the `from` session, or by an agent), `panic`,
+  `render_job` (a render for the editor whose `session` it names: render it and POST the WAV,
+  or `{"error"}`, to `/api/projects/<id>/render-jobs/<id>`), `comment`, `reaction`, `render`.
+- From a client: `{"type":"renderer"}` offers to render for agents; `{"type":"note", track,
+  pitch, velocity, on}` shares a note played live with the other listeners.
+
+Device readings (levels, gain reduction, spectra) and controls heard while dragged stay in
+the browser, between the page and its engine.
 
 ## Comments
 
@@ -335,8 +343,10 @@ against a scratch project, never one you care about.
 
 - **Live playback runs at 1×.** Oversampled rendering and the true-peak trim apply to exports;
   what you hear while editing is the same engine without them.
-- **Live audio is streamed from the server**, so playing a MIDI keyboard through a remote
-  server has network latency. Local use is fine.
+- **Each listener plays the song in their own browser**, following the shared transport.
+  Listeners stay in step to within the network's delay, not sample for sample.
+- **Agents can only hear the song while someone has it open**: their renders are made by an
+  open editor's browser.
 - **Plugin support is CLAP on Linux only.** VST3 and LV2 are not implemented, and plugin GUIs
   are not shown. Plugin state is saved when a patch is loaded, not captured from a running
   plugin, so anything changed outside params and patches is not kept. Patches need a plugin

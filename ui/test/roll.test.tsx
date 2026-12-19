@@ -33,7 +33,8 @@ describe('piano roll with the mouse', () => {
     expect(c.clip).toBe('bass/a');
     expect(c.notes).toContainEqual({ pitch: 50, start: 0.5, length: 0.25, velocity: 100 });
     expect(c.notes).toHaveLength(5);
-    expect(notesSent().some((m) => m.pitch === 50 && m.track === 'bass')).toBe(true);
+    // heard (once audio has started), here and by the other listeners
+    await until(() => notesSent().some((m) => m.pitch === 50 && m.track === 'bass'));
   });
 
   test('dragging out a new note sets its length, which the next note reuses', async () => {

@@ -14,8 +14,7 @@ import type { Track } from '../lib/types';
 import { PPQ, meter } from '../lib/util';
 import { errMsg, toast } from '../lib/ui';
 import { get, onFrame, set } from './store';
-import { audioOn, cmd, nowTick, play, seek, selectClip, setTab, stop, track, wsSend } from './actions';
-import { localNote, playsLocally, startLocal } from './local';
+import { audioOn, cmd, liveNote, nowTick, play, seek, selectClip, setTab, stop, track } from './actions';
 
 export interface MidiDevice { id: string; name: string; manufacturer: string; connected: boolean }
 export type MidiStatus = 'unsupported' | 'off' | 'on' | 'denied';
@@ -30,9 +29,8 @@ const nav = () => navigator as Nav;
 
 const state = {
   access: null as Access | null,
-  /** Notes sounding, by channel and key: the track each went to and whether this browser plays
-   *  it (so its release goes the same way). */
-  held: new Map<number, { track: string; pitch: number; local: boolean }>(),
+  /** Notes sounding, by channel and key: the track each went to (so its release goes there too). */
+  held: new Map<number, { track: string; pitch: number }>(),
   pedal: false,
   /** Released while the sustain pedal was down: let go when it comes up. */
   sustained: new Set<number>(),
@@ -80,7 +78,6 @@ export async function connectMidi(quiet = false) {
     };
     hook(access);
     set({ midiStatus: 'on' });
-    if (get().audioOn) void startLocal();
     return true;
   } catch (e) {
     set({ midiStatus: 'denied' });
@@ -138,13 +135,10 @@ function noteOn(key: number, pitch: number, velocity: number, ts?: number) {
   }
   if (state.held.has(key)) noteOff(key, ts, true); // a repeated key without its release
   state.sustained.delete(key);
-  // heard from the engine in this browser when it can (no round trip), else from the server
-  const local = playsLocally(t.id);
-  state.held.set(key, { track: t.id, pitch, local });
-  if (!get().audioOn) audioOn().then(() => startLocal());
-  else if (!local) void startLocal(); // ready for the next note
-  if (local) localNote(t.id, pitch, velocity, true);
-  else wsSend({ type: 'note', track: t.id, pitch, velocity, on: true });
+  state.held.set(key, { track: t.id, pitch });
+  // played by the engine here at once (no round trip); the server relays it to other listeners
+  if (!get().audioOn) void audioOn();
+  liveNote(t.id, pitch, velocity, true);
   recNoteOn(t.id, key, pitch, velocity, tickAt(ts));
 }
 
@@ -152,8 +146,7 @@ function noteOff(key: number, ts?: number, force = false) {
   const n = state.held.get(key); if (!n) return;
   if (state.pedal && !force) { state.sustained.add(key); return; }
   state.held.delete(key); state.sustained.delete(key);
-  if (n.local) localNote(n.track, n.pitch, 0, false);
-  else wsSend({ type: 'note', track: n.track, pitch: n.pitch, on: false });
+  liveNote(n.track, n.pitch, 0, false);
   recNoteOff(key, tickAt(ts));
 }
 

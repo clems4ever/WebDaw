@@ -108,6 +108,8 @@ pub const OPERATIONS: &[Operation] = &[
     Operation { id: "analyze", method: "POST", path: "/api/projects/{pid}/analyze", schemes: &[Scheme::Session, Scheme::Agent] },
     Operation { id: "runTool", method: "POST", path: "/api/projects/{pid}/tool/{name}", schemes: &[Scheme::Session, Scheme::Agent] },
     Operation { id: "getImage", method: "GET", path: "/api/projects/{pid}/image", schemes: &[Scheme::Session, Scheme::Agent] },
+    Operation { id: "getProjectFile", method: "GET", path: "/api/projects/{pid}/file", schemes: &[Scheme::Session, Scheme::Agent] },
+    Operation { id: "finishRenderJob", method: "POST", path: "/api/projects/{pid}/render-jobs/{job}", schemes: &[Scheme::Session] },
     Operation { id: "uploadAudio", method: "POST", path: "/api/projects/{pid}/upload", schemes: &[Scheme::Session, Scheme::Agent] },
     Operation { id: "getPeaks", method: "GET", path: "/api/projects/{pid}/peaks", schemes: &[Scheme::Session, Scheme::Agent] },
     Operation { id: "getRenderFile", method: "GET", path: "/api/projects/{pid}/renders/{file}", schemes: &[Scheme::Session, Scheme::Agent] },
@@ -669,6 +671,23 @@ pub struct GetImageParams {
     pub kind: Option<String>,
 }
 
+/// Path and query parameters of `getProjectFile`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct GetProjectFileParams {
+    pub pid: String,
+    /// Path in the project folder, e.g. audio/take.wav
+    pub path: String,
+}
+
+/// Path and query parameters of `finishRenderJob`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct FinishRenderJobParams {
+    pub pid: String,
+    pub job: String,
+}
+
 /// Path and query parameters of `uploadAudio`.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
@@ -880,6 +899,12 @@ pub trait Api: Send + Sync + 'static {
     /// `GET /api/projects/{pid}/image`: A picture of the song (arrangement, clip or mix).
     fn get_image(&self, who: Self::Principal, params: GetImageParams, request: Request) -> impl Future<Output = Response> + Send;
 
+    /// `GET /api/projects/{pid}/file`: A file of the project (an audio clip, a sample), for the engine in the browser.
+    fn get_project_file(&self, who: Self::Principal, params: GetProjectFileParams, request: Request) -> impl Future<Output = Response> + Send;
+
+    /// `POST /api/projects/{pid}/render-jobs/{job}`: A browser's answer to a render it was asked for (a WAV file, or {"error"} as JSON).
+    fn finish_render_job(&self, who: Self::Principal, params: FinishRenderJobParams, request: Request) -> impl Future<Output = Response> + Send;
+
     /// `POST /api/projects/{pid}/upload`: Put a WAV file in the project folder (recordings, imports).
     fn upload_audio(&self, who: Self::Principal, req: Req, params: UploadAudioParams, body: bytes::Bytes) -> impl Future<Output = Result<FilePath, ApiError>> + Send;
 
@@ -957,6 +982,8 @@ pub fn router<A: Api>(api: Arc<A>) -> Router {
         .route("/api/projects/:pid/analyze", post(h_analyze::<A>))
         .route("/api/projects/:pid/tool/:name", post(h_run_tool::<A>))
         .route("/api/projects/:pid/image", get(h_get_image::<A>))
+        .route("/api/projects/:pid/file", get(h_get_project_file::<A>))
+        .route("/api/projects/:pid/render-jobs/:job", post(h_finish_render_job::<A>))
         .route("/api/projects/:pid/upload", post(h_upload_audio::<A>))
         .route("/api/projects/:pid/peaks", get(h_get_peaks::<A>))
         .route("/api/projects/:pid/renders/:file", get(h_get_render_file::<A>))
@@ -1463,6 +1490,32 @@ async fn h_get_image<A: Api>(State(api): State<Arc<A>>, request: Request) -> Res
     let request = Request::from_parts(parts, body);
     let _ = req;
     api.get_image(who, params, request).await
+}
+
+async fn h_get_project_file<A: Api>(State(api): State<Arc<A>>, request: Request) -> Response {
+    let (mut parts, body) = request.into_parts();
+    let path_map = match Path::<HashMap<String, String>>::from_request_parts(&mut parts, &()).await { Ok(Path(m)) => m, Err(_) => HashMap::new() };
+    let req = Req { headers: parts.headers.clone(), uri: parts.uri.clone(), path: path_map.clone() };
+    let who = match api.authenticate(&req, &[Scheme::Session, Scheme::Agent]).await { Ok(w) => w, Err(e) => return e.into_response() };
+    let mut params: GetProjectFileParams = match Query::<GetProjectFileParams>::try_from_uri(&parts.uri) { Ok(Query(q)) => q, Err(e) => return ApiError::bad_request(format!("{}", e.body_text())).into_response() };
+    params.pid = path_map.get("pid").cloned().unwrap_or_default();
+    if params.path.is_empty() { return ApiError::bad_request("the query parameter \"path\" is required").into_response(); }
+    let request = Request::from_parts(parts, body);
+    let _ = req;
+    api.get_project_file(who, params, request).await
+}
+
+async fn h_finish_render_job<A: Api>(State(api): State<Arc<A>>, request: Request) -> Response {
+    let (mut parts, body) = request.into_parts();
+    let path_map = match Path::<HashMap<String, String>>::from_request_parts(&mut parts, &()).await { Ok(Path(m)) => m, Err(_) => HashMap::new() };
+    let req = Req { headers: parts.headers.clone(), uri: parts.uri.clone(), path: path_map.clone() };
+    let who = match api.authenticate(&req, &[Scheme::Session]).await { Ok(w) => w, Err(e) => return e.into_response() };
+    let mut params: FinishRenderJobParams = match Query::<FinishRenderJobParams>::try_from_uri(&parts.uri) { Ok(Query(q)) => q, Err(e) => return ApiError::bad_request(format!("{}", e.body_text())).into_response() };
+    params.pid = path_map.get("pid").cloned().unwrap_or_default();
+    params.job = path_map.get("job").cloned().unwrap_or_default();
+    let request = Request::from_parts(parts, body);
+    let _ = req;
+    api.finish_render_job(who, params, request).await
 }
 
 async fn h_upload_audio<A: Api>(State(api): State<Arc<A>>, request: Request) -> Response {

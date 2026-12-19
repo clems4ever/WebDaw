@@ -9,7 +9,8 @@ import { get, live, runFrame, set } from '../src/state/store';
 import { isLog } from '../src/lib/params';
 import { at, contextMenu, drag, frames, key, loadSong, menuItem, pointer, renderUI, tick, until } from './render';
 import { server } from './server';
-import { answerModal, runFrames, settle } from './devices-helpers';
+import { answerModal, runFrames, settle, toEngine } from './devices-helpers';
+import { audioOn } from '../src/state/actions';
 import type { Track } from '../src/lib/types';
 
 let stopFrames = () => {};
@@ -174,7 +175,9 @@ describe('fader', () => {
 });
 
 describe('dragging is heard before it is saved', () => {
-  const previews = () => server.sentOfType('track');
+  // heard from the engine in this browser while dragging; saved (for everyone) on release
+  const previews = () => toEngine('track');
+  beforeEach(async () => { await loadSong({ socket: true }); await audioOn(); });
 
   test('a fader sends its offset on every move, against the revision playing, and saves on release', async () => {
     await mount();
