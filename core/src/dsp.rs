@@ -591,6 +591,11 @@ impl Halfband {
         Halfband { len, even: Branch::new(even), odd: Branch::new(odd), up_hist: Ring::new(n), down_even: Ring::new(n), down_odd: Ring::new(n) }
     }
 
+    /// Forget the signal (silence), keeping the filter.
+    pub fn clear(&mut self) {
+        *self = Halfband::new(self.len);
+    }
+
     pub fn latency(&self) -> usize {
         (self.len - 1) / 2
     }

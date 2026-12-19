@@ -6,7 +6,6 @@ import { ActionIcon, Button, Indicator, Popover, SegmentedControl, Stack, Switch
 import { IconPiano } from '@tabler/icons-react';
 import { get, onFrame, useDaw } from '../state/store';
 import { QUANTIZE, connectMidi, midiTarget, setDeviceEnabled, setQuantize } from '../state/midi';
-import { localGap, setLocalMonitor } from '../state/local';
 
 /** A light that flashes while a device sends notes or controls. */
 function Light({ id }: { id?: string }) {
@@ -24,8 +23,6 @@ export function MidiPanel() {
   const q = useDaw((s) => s.midiQuantize), loop = useDaw((s) => !!s.loop);
   useDaw((s) => s.sel.track); useDaw((s) => s.project);
   const target = midiTarget();
-  const wanted = useDaw((s) => s.localMonitor), problem = useDaw((s) => s.localProblem);
-  const gap = target ? localGap(target) : '';
   if (status === 'unsupported') return <Text size="sm">This browser has no Web MIDI. Use Chrome, Edge or Firefox to play and record from a MIDI keyboard.</Text>;
   if (status !== 'on') {
     return (
@@ -49,11 +46,6 @@ export function MidiPanel() {
         </div>
       ))}
       <Text size="sm">{target ? <>Plays <b>{target.name}</b>, the selected track.</> : 'Select an instrument track to play it.'}</Text>
-      <Switch size="sm" checked={wanted} onChange={(e) => setLocalMonitor(e.currentTarget.checked)} label="Play in this browser"
-        description={!wanted ? 'Live notes go through the server: everyone listening hears them, a moment later.'
-          : problem ? `Not available here: ${problem}. Live notes go through the server.`
-          : gap ? `${target!.name} goes through the server: ${gap}.`
-          : 'The instrument runs right here, so notes sound as you play them. Others listening do not hear your live playing.'} />
       <Text className="label">Recording</Text>
       <Text size="xs" c="dimmed">
         {loop ? 'Press ● (or R) on an instrument track: every pass of the loop is added on top of the last.'

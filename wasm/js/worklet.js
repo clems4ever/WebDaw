@@ -1,61 +1,80 @@
-// An AudioWorklet that plays a project with the WebAssembly engine, in the audio thread.
+// The Web DAW's player: the whole engine, in the browser's audio thread. The song plays here,
+// from the project and its files, as do notes played live and controls being dragged; the server
+// only keeps the project and tells every listener when the transport moves.
 //
-//   await ctx.audioWorklet.addModule('/wasm/worklet.js');
-//   const node = new AudioWorkletNode(ctx, 'daw-engine', { outputChannelCount: [2],
-//     processorOptions: { module, project, files: { 'audio/a.wav': bytes }, playing: true } });
+//   await ctx.audioWorklet.addModule('/engine/worklet.js');
+//   const node = new AudioWorkletNode(ctx, 'daw-engine', { numberOfInputs: 0, outputChannelCount: [2],
+//     processorOptions: { module, project } });   // module: a compiled WebAssembly.Module
 //
-// `module` is a compiled WebAssembly.Module (it can be sent to the worklet; compile it once in
-// the page). The node takes messages: {type:'load', project}, {type:'file', path, bytes},
+// Messages to it: {type:'load', project} (JSON text), {type:'file', path, bytes},
 // {type:'play', on}, {type:'seek', tick}, {type:'loop', range}, {type:'note', track, pitch,
-// velocity, on}, {type:'param', device, name, value}. It posts {type:'stats', blocks, busy,
-// max, position} when asked with {type:'stats'}: blocks processed, seconds spent in the engine
-// and the longest block (measured only where the worklet has a clock).
+// velocity, on}, {type:'param', device, name, value}, {type:'track', track, revision, volume_db,
+// pan}, {type:'probes', devices}, {type:'panic'}, {type:'stats'}.
+// From it: {type:'pos', tick, playing, time} about every 10 ms (time: the context's clock when
+// that block plays), {type:'meters', meters} and {type:'probe', devices} about 25 times a second,
+// {type:'missing', files} after a load (files the project refers to that it has not been given),
+// {type:'stats', ...} when asked, {type:'error', message}.
 import { DawEngine } from './engine.js';
 
 class DawProcessor extends AudioWorkletProcessor {
   constructor(options) {
     super();
-    const o = options.processorOptions;
+    const o = options.processorOptions || {};
     this.engine = DawEngine.createSync(o.module, sampleRate);
     for (const [path, bytes] of Object.entries(o.files ?? {})) this.engine.addFile(path, bytes);
-    if (o.project) this.engine.load(o.project);
+    if (o.project) this.load(o.project);
     // the first blocks pay for one-time set-up (tables, the JIT warming up): spend that here,
     // while stopped, rather than in a block that has to reach the speakers on time
     for (let i = 0; i < 8; i++) this.engine.process(128);
     if (o.playing) this.engine.play(true);
-    this.blocks = 0; this.busy = 0; this.max = 0;
-    const clock = globalThis.performance;
-    this.now = clock ? () => clock.now() / 1000 : null;
+    this.playing = !!o.playing;
+    this.blocks = 0; this.probing = false;
     this.port.onmessage = (e) => this.message(e.data);
+  }
+
+  load(project) {
+    this.engine.load(project);
+    const missing = this.engine.missingFiles();
+    if (missing.length) this.port.postMessage({ type: 'missing', files: missing });
   }
 
   message(m) {
     const e = this.engine;
     try {
       switch (m.type) {
-        case 'load': e.load(m.project); break;
+        case 'load': this.load(m.project); break;
         case 'file': e.addFile(m.path, m.bytes); break;
-        case 'play': e.play(m.on); break;
-        case 'seek': e.seek(m.tick); break;
+        case 'play': e.play(m.on); this.playing = !!m.on; this.report(); break;
+        case 'seek': e.seek(m.tick); this.report(); break;
         case 'loop': e.setLoop(m.range); break;
         case 'note': e.note(m.track, m.pitch, m.velocity ?? 100, m.on ?? true); break;
         case 'param': e.param(m.device, m.name, m.value); break;
-        case 'stats': this.port.postMessage({ type: 'stats', blocks: this.blocks, busy: this.busy, max: this.max, position: e.position() }); break;
+        case 'track': e.track(m.track, m.revision, m.volume_db ?? 0, m.pan ?? 0); break;
+        case 'probes': e.setProbes(m.devices); this.probing = !!m.devices?.length; break;
+        case 'panic': e.panic(); break;
+        case 'stats': this.port.postMessage({ type: 'stats', blocks: this.blocks, position: e.position(), playing: this.playing }); break;
       }
     } catch (err) {
       this.port.postMessage({ type: 'error', message: String(err?.message ?? err) });
     }
   }
 
+  /** Where the playhead is: the block about to play starts at this tick at `time`. */
+  report() { this.port.postMessage({ type: 'pos', tick: this.engine.position(), playing: this.playing, time: currentTime }); }
+
   process(_inputs, outputs) {
     const out = outputs[0];
     const n = out[0].length;
-    const t0 = this.now?.();
+    if (this.blocks % 4 === 0) this.report();
     const x = this.engine.process(n);
     const l = out[0], r = out[1] ?? out[0];
     for (let i = 0; i < n; i++) { l[i] = x[2 * i]; r[i] = x[2 * i + 1]; }
-    if (t0 !== undefined) { const d = this.now() - t0; this.busy += d; if (d > this.max) this.max = d; }
     this.blocks++;
+    if (this.blocks % 15 === 0) {
+      const meters = this.engine.meters();
+      for (const k in meters) { this.port.postMessage({ type: 'meters', meters }); break; }
+      if (this.probing) { const devices = this.engine.probes(); if (devices.length) this.port.postMessage({ type: 'probe', devices }); }
+    }
     return true;
   }
 }

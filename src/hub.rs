@@ -1,7 +1,7 @@
 //! The open projects. A project is opened (its song loaded, its playback thread started) the
 //! first time someone uses it, and closed again after a while with no request and no client.
 
-use crate::app::{App, Ctl};
+use crate::app::App;
 use crate::store::Store;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -51,11 +51,9 @@ impl Hub {
         self.open.lock().unwrap().contains_key(id)
     }
 
-    /// Close a project: its playback thread ends once the last request using it is done.
+    /// Close a project (it is freed once the last request using it is done).
     pub fn close(&self, id: &str) {
-        if let Some((app, _)) = self.open.lock().unwrap().remove(id) {
-            app.send(Ctl::Shutdown);
-        }
+        self.open.lock().unwrap().remove(id);
     }
 
     /// Close the projects nobody has used for `idle` and that have no client connected.
@@ -63,9 +61,7 @@ impl Hub {
         let mut open = self.open.lock().unwrap();
         let stale: Vec<String> = open.iter().filter(|(_, (app, used))| used.elapsed() >= idle && app.clients.load(Ordering::Relaxed) == 0).map(|(id, _)| id.clone()).collect();
         for id in &stale {
-            if let Some((app, _)) = open.remove(id) {
-                app.send(Ctl::Shutdown);
-            }
+            open.remove(id);
         }
         stale
     }

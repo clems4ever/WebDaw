@@ -5,7 +5,7 @@
 //! they own or contribute to. Agents use one project with its agent token.
 
 use crate::api::gen::{self, *};
-use crate::app::{App, Ctl};
+use crate::app::App;
 use crate::auth::{self, OAuthProvider, OAUTH_COOKIE, SESSION_COOKIE};
 use crate::commands::{command_docs, safe_path};
 use crate::db::{self, Db};
@@ -748,8 +748,8 @@ impl Api for Server {
     async fn get_state(&self, who: Who, req: Req, params: GetStateParams) -> Result<ProjectState, ApiError> {
         self.access(&who, &params.pid, &req.headers, None)?;
         let app = self.app(&params.pid)?;
+        let t = app.transport_now();
         let store = app.store.lock().unwrap();
-        let t = app.transport.lock().unwrap().clone();
         Ok(ProjectState {
             project: as_object(serde_json::to_value(&*store.project).map_err(ie)?),
             can_undo: store.can_undo(),
@@ -817,7 +817,8 @@ impl Api for Server {
         let a = self.access(&who, &params.pid, &req.headers, body.actor.as_deref())?;
         let app = self.app(&params.pid)?;
         if body.action == TransportRequestAction::Panic {
-            app.send(Ctl::Panic);
+            // every listener's engine silences itself
+            app.emit(json!({"type": "panic"}));
             return Ok(ToolResult { text: "all sound stopped".into(), data: None, image_png_base64: None });
         }
         let (args, _) = without_actor(as_object(serde_json::to_value(&body).map_err(ie)?));
@@ -831,7 +832,8 @@ impl Api for Server {
             return Err(ApiError::bad_request("\"pitch\" is a MIDI note number, 0 to 127 (60 is middle C)"));
         }
         let vel = body.velocity.unwrap_or(100).clamp(1, 127) as u8;
-        app.send(Ctl::Note { track: body.track, pitch: body.pitch as u8, vel, on: body.on.unwrap_or(true) });
+        // heard in every listener's browser, which plays it with its own engine
+        app.emit(json!({"type": "note", "track": body.track, "pitch": body.pitch, "velocity": vel, "on": body.on.unwrap_or(true)}));
         Ok(ToolResult { text: String::new(), data: None, image_png_base64: None })
     }
 
@@ -905,6 +907,51 @@ impl Api for Server {
         self.access(&who, &params.pid, &req.headers, None)?;
         let rel = safe_path(&params.path).map_err(|_| ApiError::bad_request("peaks needs ?path=<wav inside the project>"))?;
         peaks_of(self.hub.dir(&params.pid).join(rel)).await
+    }
+
+    async fn get_project_file(&self, who: Who, params: GetProjectFileParams, request: Request) -> Response {
+        if let Err(e) = self.access(&who, &params.pid, request.headers(), None) {
+            return e.into_response();
+        }
+        // dot-files (the agent token, the webhook, comments) are not the song's files
+        let rel = match safe_path(&params.path) {
+            Ok(r) if !r.split('/').any(|p| p.starts_with('.')) => r,
+            _ => return ApiError::not_found(format!("no file \"{}\" in the project", params.path)).into_response(),
+        };
+        match tokio::fs::read(self.hub.dir(&params.pid).join(&rel)).await {
+            Ok(bytes) => {
+                let ct = if rel.to_ascii_lowercase().ends_with(".wav") { "audio/wav" } else { "application/octet-stream" };
+                ([(header::CONTENT_TYPE, ct), (header::CACHE_CONTROL, "private, no-cache")], bytes).into_response()
+            }
+            Err(_) => ApiError::not_found(format!("no file \"{rel}\" in the project")).into_response(),
+        }
+    }
+
+    async fn finish_render_job(&self, who: Who, params: FinishRenderJobParams, request: Request) -> Response {
+        if let Err(e) = self.access(&who, &params.pid, request.headers(), None) {
+            return e.into_response();
+        }
+        let Some(app) = self.hub.peek(&params.pid) else { return ApiError::not_found("no such render job").into_response() };
+        let json = request.headers().get(header::CONTENT_TYPE).is_some_and(|t| t.as_bytes().starts_with(b"application/json"));
+        let body = match axum::body::to_bytes(request.into_body(), 1024 * 1024 * 1024).await {
+            Ok(b) => b,
+            Err(e) => return ApiError::bad_request(format!("cannot read the render: {e}")).into_response(),
+        };
+        let result = if json {
+            let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            Err(v["error"].as_str().unwrap_or("the browser gave no reason").to_string())
+        } else {
+            match tokio::task::spawn_blocking(move || crate::wav::parse(&body)).await {
+                Ok(Ok(wav)) => Ok(wav),
+                Ok(Err(e)) => return ApiError::bad_request(format!("the render is not a readable WAV: {e}")).into_response(),
+                Err(e) => return ie(e).into_response(),
+            }
+        };
+        if app.finish_job(&params.job, result) {
+            StatusCode::NO_CONTENT.into_response()
+        } else {
+            ApiError::not_found(format!("no render job \"{}\" is waiting (it may have timed out)", params.job)).into_response()
+        }
     }
 
     async fn get_render_file(&self, who: Who, params: GetRenderFileParams, request: Request) -> Response {
@@ -1131,13 +1178,13 @@ async fn ws_session(app: Arc<App>, socket: WebSocket) {
     app.clients.fetch_add(1, Ordering::Relaxed);
     let (mut tx, mut rx) = socket.split();
     let mut events = app.events.subscribe();
-    let mut audio = app.audio.subscribe();
-    let mut listening = false;
     static NEXT_SESSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let session = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
     let hello = {
         let p = app.project();
-        json!({"type": "hello", "revision": p.revision, "sample_rate": p.sample_rate})
+        let t = app.transport_now();
+        json!({"type": "hello", "revision": p.revision, "sample_rate": p.sample_rate, "session": session,
+               "transport": {"playing": t.playing, "tick": t.tick, "loop": t.loop_range}})
     };
     // Proxies close a WebSocket that stays quiet (Cloudflare after 100 s): ping well before that.
     // The browser answers on its own.
@@ -1158,57 +1205,22 @@ async fn ws_session(app: Arc<App>, socket: WebSocket) {
                     }
                     Err(_) => break,
                 },
-                chunk = audio.recv() => match chunk {
-                    Ok(bytes) => {
-                        if listening && tx.send(Message::Binary(bytes.to_vec())).await.is_err() { break; }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(_) => break,
-                },
                 msg = rx.next() => match msg {
                     Some(Ok(Message::Text(t))) => {
                         let Ok(v) = serde_json::from_str::<Value>(&t) else { continue };
                         match v.get("type").and_then(|x| x.as_str()) {
-                            Some("audio") => {
-                                let on = v.get("on").and_then(|x| x.as_bool()).unwrap_or(false);
-                                if on != listening {
-                                    listening = on;
-                                    if on { app.listeners.fetch_add(1, Ordering::Relaxed); } else { app.listeners.fetch_sub(1, Ordering::Relaxed); }
-                                }
+                            // an editor whose browser can render: agents' renders may be handed to it
+                            Some("renderer") => {
+                                let mut r = app.renderers.lock().unwrap();
+                                r.retain(|s| *s != session);
+                                r.push(session);
                             }
+                            // a note played live: the others hear it too, each from their own engine
                             Some("note") => {
                                 if let (Some(track), Some(pitch)) = (v.get("track").and_then(|x| x.as_str()), v.get("pitch").and_then(|x| x.as_u64())) {
-                                    let vel = v.get("velocity").and_then(|x| x.as_u64()).unwrap_or(100).clamp(1, 127) as u8;
+                                    let vel = v.get("velocity").and_then(|x| x.as_u64()).unwrap_or(100).clamp(1, 127);
                                     let on = v.get("on").and_then(|x| x.as_bool()).unwrap_or(true);
-                                    app.send(Ctl::Note { track: track.to_string(), pitch: pitch.min(127) as u8, vel, on });
-                                }
-                            }
-                            // which devices this client is looking at: {"type":"probe","devices":[{"id":"bass/eq","fft":true}]}
-                            Some("probe") => {
-                                let list: Vec<(String, bool)> = v
-                                    .get("devices")
-                                    .and_then(|d| d.as_array())
-                                    .map(|a| a.iter().filter_map(|d| Some((d.get("id")?.as_str()?.to_string(), d.get("fft").and_then(|x| x.as_bool()).unwrap_or(false)))).take(32).collect())
-                                    .unwrap_or_default();
-                                app.probe_owner.store(if list.is_empty() { 0 } else { session }, Ordering::Relaxed);
-                                app.send(Ctl::Probe(list));
-                            }
-                            // a fader or pan being dragged: {"type":"track","track":"bass","revision":12,"volume_db":2.5,"pan":0}
-                            // (offsets from what revision 12 sets), heard at once, saved when the client commits
-                            Some("track") => {
-                                let (Some(track), Some(revision)) = (v.get("track").and_then(|x| x.as_str()), v.get("revision").and_then(|x| x.as_u64())) else { continue };
-                                let num = |k: &str| v.get(k).and_then(|x| x.as_f64()).filter(|x| x.is_finite()).unwrap_or(0.0);
-                                app.send(Ctl::Track { track: track.to_string(), revision, volume_db: num("volume_db"), pan: num("pan") });
-                            }
-                            // a control being dragged: heard at once, saved only when the client commits it
-                            Some("param") => {
-                                let (Some(id), Some(params)) = (v.get("device").and_then(|x| x.as_str()), v.get("params").and_then(|x| x.as_object())) else { continue };
-                                let project = app.project();
-                                let Some(spec) = project.find_device(id).and_then(|(_, d)| devices::spec(&d.kind)) else { continue };
-                                for (name, value) in params {
-                                    if let (Some(ps), Some(x)) = (spec.param(name), value.as_f64().filter(|x| x.is_finite())) {
-                                        app.send(Ctl::Param { device: id.to_string(), name: name.clone(), value: x.clamp(ps.min, ps.max) });
-                                    }
+                                    app.emit(json!({"type": "note", "track": track, "pitch": pitch.min(127), "velocity": vel, "on": on, "from": session}));
                                 }
                             }
                             _ => {}
@@ -1220,12 +1232,7 @@ async fn ws_session(app: Arc<App>, socket: WebSocket) {
             }
         }
     }
-    if listening {
-        app.listeners.fetch_sub(1, Ordering::Relaxed);
-    }
-    if app.probe_owner.compare_exchange(session, 0, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
-        app.send(Ctl::Probe(vec![]));
-    }
+    app.renderers.lock().unwrap().retain(|s| *s != session);
     app.clients.fetch_sub(1, Ordering::Relaxed);
 }
 

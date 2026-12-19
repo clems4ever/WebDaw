@@ -10,7 +10,8 @@ import { useCtx } from '../../lib/menu';
 import { autoItems } from '../../lib/menuItems';
 import { askValue } from '../../lib/ui';
 import { get, onFrame, useDaw } from '../../state/store';
-import { addTrack, cmd, nowTick, selectTrack, wsSend } from '../../state/actions';
+import { addTrack, cmd, nowTick, selectTrack } from '../../state/actions';
+import { engineTrack } from '../../state/engine';
 import { laneValue } from '../auto/targets';
 import { Meter } from '../Meter';
 import { useDragControl } from './useDragControl';
@@ -51,7 +52,7 @@ function useAutomated(t: Track, target: 'volume' | 'pan', step: number): number 
  *  automated track keeps its shape. The commit makes a new revision, which ends the preview. */
 function preview(t: Track, volumeDb: number, pan: number) {
   const revision = get().project?.revision;
-  if (revision !== undefined) wsSend({ type: 'track', track: t.id, revision, volume_db: volumeDb, pan });
+  if (revision !== undefined) engineTrack(t.id, revision, volumeDb, pan);
 }
 
 /** Commit a gesture, or take its preview back if the server refuses it. */

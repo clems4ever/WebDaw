@@ -44,6 +44,21 @@ export class FakeAudioContext {
   close() { this.closed = true; return Promise.resolve(); }
   createMediaStreamSource() { return new FakeNode(); }
 }
+/** A render worker: answers with a small WAV, or the error set in `FakeWorker.fail`. */
+export class FakeWorker {
+  static all: FakeWorker[] = [];
+  static fail = '';
+  posted: any[] = []; terminated = false;
+  onmessage: ((e: { data: unknown }) => void) | null = null;
+  onerror: ((e: { message: string }) => void) | null = null;
+  constructor(public url: string, public opts?: unknown) { FakeWorker.all.push(this); }
+  postMessage(m: any) {
+    this.posted.push(m);
+    const frames = 4800, wav = new ArrayBuffer(44 + frames * 8);
+    setTimeout(() => this.onmessage?.({ data: FakeWorker.fail ? { error: FakeWorker.fail } : { wav, frames, peak: 0.5, missing: [] } }), 0);
+  }
+  terminate() { this.terminated = true; }
+}
 export class FakeWorkletNode extends FakeNode { static all: FakeWorkletNode[] = []; constructor(_c: unknown, public name: string) { super(); FakeWorkletNode.all.push(this); } }
 
 beforeEach(() => {
@@ -56,6 +71,8 @@ beforeEach(() => {
   (globalThis as any).AudioContext = FakeAudioContext;
   (globalThis as any).AudioWorkletNode = FakeWorkletNode;
   FakeWorkletNode.all = [];
+  (globalThis as any).Worker = FakeWorker;
+  FakeWorker.all = []; FakeWorker.fail = '';
 });
 
 afterEach(async () => {

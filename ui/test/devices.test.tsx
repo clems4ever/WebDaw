@@ -2,10 +2,11 @@
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import { DeviceRack } from '../src/components/devices/DeviceRack';
-import { emitReconnect, get, live, set, useDaw } from '../src/state/store';
+import { get, set, useDaw } from '../src/state/store';
 import { at, contextMenu, drag, frames, key, menuItem, pointer, renderUI, tick, until, wheel, loadSong } from './render';
 import { server, SONG } from './server';
-import { answerModal, cancelModal, cardOf, clickEl, grabSpots, runFrames, paramMsgs, poke, selectTrack, setCommands, settle, sweep } from './devices-helpers';
+import { answerModal, cancelModal, cardOf, clickEl, engineNode, grabSpots, runFrames, paramMsgs, poke, selectTrack, setCommands, settle, sweep, toEngine } from './devices-helpers';
+import { audioOff, audioOn } from '../src/state/actions';
 import { device } from './fixtures';
 
 let stopFrames = () => {};
@@ -147,25 +148,26 @@ describe('rack', () => {
 });
 
 describe('probes', () => {
-  test('the rack asks the server to measure its devices, again on reconnect, and stops when it goes', async () => {
+  test('the rack asks the engine to measure its devices, again when audio starts, and stops when it goes', async () => {
     const r = await mount('bass');
-    const first = server.sentOfType('probe')[0];
-    expect(first.devices).toEqual([
+    await audioOn(); await settle();
+    expect(toEngine('probes')[0].devices).toEqual([
       { id: 'bass/synth', fft: true }, { id: 'bass/filter', fft: true }, { id: 'bass/saturator', fft: false }, { id: 'bass/delay', fft: false }, { id: 'bass/chorus', fft: false },
     ]);
-    emitReconnect(); await tick();
-    expect(server.sentOfType('probe').length).toBe(2);
+    expect(server.sentOfType('probe')).toEqual([]); // nothing asked of the server
+    // audio off and on again: a new engine, told again
+    audioOff(); await audioOn(); await settle();
+    expect(toEngine('probes').at(-1).devices).toHaveLength(5);
     await r.unmount(); await tick();
-    expect(server.sentOfType('probe').at(-1)).toEqual({ type: 'probe', devices: [] });
+    expect(toEngine('probes').at(-1)).toEqual({ type: 'probes', devices: [] });
   });
 
   test('readings reach the displays after the audio delay, then fade when the engine goes quiet', async () => {
     await mount('vox');
     const spec = Array.from({ length: 128 }, (_, i) => -40 + 20 * Math.sin(i / 9));
     const reading = (id: string, extra = {}) => ({ id, in: -8, out: -3, gr: 4, corr: -0.3, side: 0.4, pre: spec, post: spec.map((v) => v - 3), ...extra });
-    live.audio = { ctx: { outputLatency: 0 } as AudioContext, node: {} as AudioWorkletNode };
-    for (let k = 0; k < 70; k++) server.emit({ type: 'probe', devices: [reading('vox/reverb'), reading('vox/width'), reading('vox/gain', { out: 2 }), reading('vox/limiter', { out: -4 }), reading('nobody')] });
-    live.audio = null;
+    await audioOn();
+    for (let k = 0; k < 70; k++) engineNode()!.port.onmessage!({ data: { type: 'probe', devices: [reading('vox/reverb'), reading('vox/width'), reading('vox/gain', { out: 2 }), reading('vox/limiter', { out: -4 }), reading('nobody')] } } as MessageEvent);
     await tick(200); await frames(4);
     const lvl = cardOf('vox/gain').querySelector<HTMLElement>('.lvl i')!;
     expect(parseFloat(lvl.style.width)).toBeGreaterThan(90);
@@ -177,23 +179,26 @@ describe('probes', () => {
 
   test('spectra, gain reduction and the signal dot reach the frequency and dynamics displays', async () => {
     await mount('drums', () => { server.project.tracks.find((t) => t.id === 'drums')!.effects[1].sidechain = null; });
+    await audioOn();
     const spec = Array.from({ length: 128 }, (_, i) => -50 + 30 * Math.cos(i / 11));
-    const send = (ids: string[]) => server.emit({ type: 'probe', devices: ids.map((id) => ({ id, in: -10, out: -6, gr: 5, pre: spec, post: spec.map((v) => v + 2) })) });
+    const reading = (devices: unknown[]) => engineNode()!.port.onmessage!({ data: { type: 'probe', devices } } as MessageEvent);
+    const send = (ids: string[]) => reading(ids.map((id) => ({ id, in: -10, out: -6, gr: 5, pre: spec, post: spec.map((v) => v + 2) })));
     for (let k = 0; k < 4; k++) { send(['drums/eq', 'drums/compressor', 'drums/drums']); await frames(2); }
     const eq = cardOf('drums/eq').querySelector('canvas')!;
     expect(eq.width).toBeGreaterThan(0);
     selectTrack('bass'); await settle();
     for (let k = 0; k < 4; k++) { send(['bass/synth', 'bass/filter', 'bass/saturator']); await frames(2); }
     // a reading with only levels, then silence: the spectrum falls back too
-    server.emit({ type: 'probe', devices: [{ id: 'bass/filter', in: -20, out: -20 }] });
+    reading([{ id: 'bass/filter', in: -20, out: -20 }]);
     await tick(450); await frames(3);
     expect(cardOf('bass/filter').querySelector('.lvl i')).toBeTruthy();
   });
 });
 
 describe('knobs', () => {
-  test('dragging a knob previews over the socket and commits one set_device on release', async () => {
+  test('dragging a knob is heard at once from the engine here, and commits one set_device on release', async () => {
     await mount('vox');
+    await audioOn();
     const knob = cardOf('vox/gain').querySelector<HTMLElement>('.knob[data-param="gain"]')!;
     const p0 = paramMsgs().length;
     await drag(knob, at(knob, 20, 20), at(knob, 20, -40), { steps: 8 });
@@ -259,10 +264,11 @@ describe('knobs', () => {
 
   test('a refused commit puts the engine back to the saved value', async () => {
     await mount('vox');
+    await audioOn();
     server.failures[SONG + '/commands'] = [400, 'nope'];
     const knob = cardOf('vox/gain').querySelector<HTMLElement>('.knob[data-param="gain"]')!;
     await drag(knob, at(knob, 20, 20), at(knob, 20, -30), { steps: 5 }); await settle();
-    expect(paramMsgs().at(-1)).toEqual({ type: 'param', device: 'vox/gain', params: { gain: 0 } });
+    expect(paramMsgs().at(-1)).toEqual({ type: 'param', device: 'vox/gain', name: 'gain', value: 0 });
   });
 
   test('the knob menu: automation, typed value, reset', async () => {

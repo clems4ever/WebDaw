@@ -2115,6 +2115,114 @@
         "summary": "A picture of the song (arrangement, clip or mix)."
       }
     },
+    "/api/projects/{pid}/file": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProjectId"
+        }
+      ],
+      "get": {
+        "operationId": "getProjectFile",
+        "tags": [
+          "song"
+        ],
+        "summary": "A file of the project (an audio clip, a sample), for the engine in the browser.",
+        "description": "The server makes no sound; each listener's browser plays the song, and fetches the files the project refers to from here.",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "agent": []
+          }
+        ],
+        "x-raw": true,
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Path in the project folder, e.g. audio/take.wav"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/projects/{pid}/render-jobs/{job}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProjectId"
+        },
+        {
+          "name": "job",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "finishRenderJob",
+        "tags": [
+          "song"
+        ],
+        "summary": "A browser's answer to a render it was asked for (a WAV file, or {\"error\"} as JSON).",
+        "description": "Agents' renders are made by the engine in an open editor of the project, which the server hands them to over the WebSocket (`render_job` events) and which sends the result here.",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "x-raw": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "audio/wav": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Taken"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/api/projects/{pid}/upload": {
       "parameters": [
         {

@@ -44,6 +44,10 @@ export class FakeServer {
   canUndo = true; canRedo = false;
   transport = { playing: false, tick: 0, loop_range: null as [number, number] | null };
   commands: Record<string, any>[] = [];
+  /** Whether /engine/daw.wasm is served (the app cannot play without it). */
+  engineServed = true;
+  /** Project files the browser's engine fetched, and what to answer. */
+  files: Record<string, Uint8Array> = {};
   calls: Call[] = [];
   comments: Comment[] = [];
   history: HistoryEntry[] = [{ revision: 6, actor: 'human', label: 'Add track', time: 1_800_000_000 }, { revision: 7, actor: 'claude', label: 'Set tempo', time: 1_800_000_100 }];
@@ -109,6 +113,10 @@ export class FakeServer {
     for (const [prefix, [status, error]] of Object.entries(this.failures)) {
       if (path.startsWith(prefix)) { delete this.failures[prefix]; return err(status, error); }
     }
+
+    // the audio engine (the smallest valid WebAssembly module: compiled, then handed to the fake worklet)
+    if (path === '/engine/daw.wasm') return this.engineServed ? new Response(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])) : err(404, 'not here');
+    if (path === '/engine/worklet.js' || path === '/engine/render-worker.js') return new Response('', { headers: { 'content-type': 'text/javascript' } });
 
     // public
     if (path === '/auth/config') return json(this.authConfig);
@@ -193,6 +201,7 @@ export class FakeServer {
   }
 
   private song(sub: string, method: string, body: any, u: URL, json: (d: unknown, s?: number) => Response, err: (s: number, e: string) => Response): Response {
+    if (sub.startsWith('/render-jobs/')) return json(null, 204); // a render this browser was asked for
     switch (sub) {
       case '/state': return json({ project: this.project, can_undo: this.canUndo, can_redo: this.canRedo, transport: this.transport });
       case '/history': return json({ history: this.history, can_undo: this.canUndo, can_redo: this.canRedo });
@@ -206,6 +215,7 @@ export class FakeServer {
       case '/webhook':
         if (method === 'POST') this.webhook = body.url || null;
         return json({ url: this.webhook });
+      case '/file': { const f = this.files[u.searchParams.get('path') || '']; return f ? new Response(f.slice(), { headers: { 'content-type': 'audio/wav' } }) : err(404, 'no such file'); }
       case '/peaks': return json({ seconds: 4, peaks: Array.from({ length: 400 }, (_, i) => Math.abs(Math.sin(i / 7)) * 0.8) });
       case '/upload': return json({ path: 'audio/' + (u.searchParams.get('name') || 'upload.wav') });
       case '/render': return json({ text: 'rendered' });

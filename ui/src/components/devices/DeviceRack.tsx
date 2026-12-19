@@ -8,8 +8,9 @@ import type { DeviceSpec, ProbeReading, Track } from '../../lib/types';
 import { useCtx } from '../../lib/menu';
 import { noAuto } from '../../lib/menuItems';
 import { clamp, trim } from '../../lib/util';
-import { live, onFrame, onProbe, onReconnect, useDaw } from '../../state/store';
-import { cmd, selectTrack, wsSend } from '../../state/actions';
+import { live, onFrame, onProbe, useDaw } from '../../state/store';
+import { cmd, selectTrack } from '../../state/actions';
+import { engineProbes } from '../../state/engine';
 import { CardModel, DC, FFT_KINDS, TITLES, useCard } from './model';
 import { GenericPanel, PANELS } from './panels';
 import './devices.css';
@@ -150,21 +151,23 @@ export function DeviceRack() {
     if (t) for (const d of devs) { const c = cards.current.get(d.id); if (c) { c.t = t; c.update(d); } }
   });
 
-  // tell the server which devices are on screen so it measures them (none when the tab goes away)
+  // tell the engine which devices are on screen so it measures them (none when the tab goes away);
+  // again whenever the engine (re)starts
   const list = shown.map(({ card }) => ({ id: card.id, fft: FFT_KINDS.includes(card.d.kind) }));
   const listKey = JSON.stringify(list);
   const listRef = useRef(list); listRef.current = list;
+  const audio = useDaw((s) => s.audioOn);
   useEffect(() => {
-    const send = () => { const k = JSON.stringify(listRef.current); if (k !== probeKey && wsSend({ type: 'probe', devices: listRef.current })) probeKey = k; };
-    send();
-    return onReconnect(() => { probeKey = ''; send(); });
-  }, [listKey]);
-  useEffect(() => () => { if (wsSend({ type: 'probe', devices: [] })) probeKey = '[]'; else probeKey = ''; queue.length = 0; }, []);
+    const k = JSON.stringify(listRef.current);
+    if (k !== probeKey || audio) { if (engineProbes(listRef.current)) probeKey = k; }
+  }, [listKey, audio]);
+  useEffect(() => () => { engineProbes([]); probeKey = ''; queue.length = 0; }, []);
 
   // measurements, held back until the matching audio plays; then the displays every frame
   useEffect(() => {
     const unProbe = onProbe((ev) => {
-      const lag = live.audio ? 130 + (live.audio.ctx.outputLatency || 0) * 1000 : 0;
+      // shown when the audio they describe reaches the ears
+      const lag = live.audio ? ((live.audio.ctx.outputLatency || 0) + (live.audio.ctx.baseLatency || 0)) * 1000 : 0;
       queue.push({ at: performance.now() + lag, devices: ev.devices });
       if (queue.length > 60) queue.shift();
     });

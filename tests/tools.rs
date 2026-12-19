@@ -1,7 +1,8 @@
 //! The agent tools, called the way MCP and REST call them: what each answers, and how each
 //! refuses a bad request.
 
-use daw::app::App;
+use daw::app::{App, Move};
+use daw::render::{render, RenderOpts};
 use daw::store::Store;
 use daw::tools::{call, tool_list};
 use serde_json::{json, Value};
@@ -25,6 +26,36 @@ fn app(name: &str) -> Arc<App> {
     ]}), "tester").unwrap();
     assert!(r.text.starts_with("ok, revision"), "{}", r.text);
     a
+}
+
+/// A browser with the project open, as far as the server can tell: it registers as a renderer
+/// and answers the render jobs handed to it, as the web UI does with the engine in the browser
+/// (here the native engine renders, which gives the same samples; wasm/test checks that).
+fn open_editor(a: &Arc<App>, session: u64) {
+    let mut events = a.events.subscribe();
+    a.renderers.lock().unwrap().push(session);
+    let app = a.clone();
+    std::thread::spawn(move || loop {
+        let v: Value = match events.blocking_recv() {
+            Ok(s) => serde_json::from_str(&s).unwrap(),
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(_) => return,
+        };
+        if v["type"] != "render_job" || v["session"] != session {
+            continue;
+        }
+        let opts = RenderOpts {
+            from: v["from"].as_i64().unwrap(),
+            to: v["to"].as_i64().unwrap(),
+            tail: v["tail"].as_f64().unwrap(),
+            oversample: v["oversample"].as_u64().unwrap() as usize,
+            sample_rate: v["sample_rate"].as_u64().map(|x| x as u32),
+            tracks: v["tracks"].as_array().unwrap().iter().map(|t| t.as_str().unwrap().to_string()).collect(),
+            dry_master: v["dry_master"].as_bool().unwrap(),
+        };
+        let r = render(&app.project(), &app.dir, &opts);
+        assert!(app.finish_job(v["id"].as_str().unwrap(), Ok((r.frames, r.sample_rate))));
+    });
 }
 
 fn text(a: &Arc<App>, tool: &str, args: Value) -> String {
@@ -139,6 +170,10 @@ fn transport_controls() {
 #[test]
 fn rendering_and_analysing() {
     let a = app("render");
+    // the server makes no sound: with nobody's editor open, nothing can render
+    refusal(&a, "render", json!({}), "no one has this project open");
+    refusal(&a, "analyze", json!({}), "no one has this project open");
+    open_editor(&a, 7);
     let r = call(&a, "render", &json!({"name":"mix","bit_depth":"16","tail":0.2,"oversample":1}), "tester").unwrap();
     assert!(r.text.contains("renders/mix.wav") && r.text.contains("LUFS"), "{}", r.text);
     let j = r.json.unwrap();
@@ -162,6 +197,58 @@ fn rendering_and_analysing() {
     assert!(an.text.contains("full mix") && an.image.is_some() && an.json.is_some());
     assert!(call(&a, "analyze", &json!({}), "t").unwrap().image.is_none());
     refusal(&a, "analyze", json!({"image":"sonogram"}), "image must be");
+}
+
+#[test]
+fn a_browser_that_fails_or_vanishes_is_reported() {
+    let a = app("render-fail");
+    // an editor registered, whose browser reports an error
+    let mut events = a.events.subscribe();
+    a.renderers.lock().unwrap().push(9);
+    let app = a.clone();
+    std::thread::spawn(move || loop {
+        let v: Value = serde_json::from_str(&events.blocking_recv().unwrap()).unwrap();
+        if v["type"] == "render_job" {
+            app.finish_job(v["id"].as_str().unwrap(), Err("out of memory".into()));
+            return;
+        }
+    });
+    refusal(&a, "analyze", json!({}), "the browser could not render: out of memory");
+    assert!(!a.finish_job("r999", Err("late".into())), "no such job");
+}
+
+#[test]
+fn the_shared_transport() {
+    let a = app("transport");
+    let mut events = a.events.subscribe();
+    assert!(text(&a, "transport", json!({"action":"status"})).starts_with("stopped at 1.1.0"));
+    assert!(text(&a, "transport", json!({"action":"play"})).starts_with("playing"));
+    let ev: Value = serde_json::from_str(&events.blocking_recv().unwrap()).unwrap();
+    assert_eq!((ev["type"].as_str(), ev["playing"].as_bool()), (Some("transport"), Some(true)), "every listener is told");
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    assert!(a.transport_now().tick > 100.0, "the position runs on the clock");
+    let t = text(&a, "transport", json!({"action":"loop","from":"1.1.0","to":"1.2.0"}));
+    assert!(t.contains("loop 1.1.0..1.2.0"), "{t}");
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    assert!(a.transport_now().tick < 960.0, "it wraps round the loop: {}", a.transport_now().tick);
+    text(&a, "transport", json!({"action":"loop"}));
+    // stop, then stop again: back to the start
+    text(&a, "transport", json!({"action":"stop"}));
+    assert!(a.transport_now().tick > 0.0 && !a.transport_now().playing);
+    text(&a, "transport", json!({"action":"stop"}));
+    assert_eq!(a.transport_now().tick, 0.0);
+    // without a loop the song stops at its end, for everyone
+    let end = { let p = a.project(); p.length.max(p.content_end()) as f64 };
+    a.move_transport(Move::Seek(end - 60.0));
+    a.move_transport(Move::Play);
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let t = a.transport_now();
+    assert!(!t.playing && t.tick == end, "{t:?}");
+    // playing again from the end starts from the top
+    a.move_transport(Move::Play);
+    assert!(a.transport_now().tick < 200.0);
+    refusal(&a, "transport", json!({"action":"loop","from":"2.1.0","to":"1.1.0"}), "after loop start");
+    refusal(&a, "transport", json!({"action":"loop","from":"2.1.0"}), "both");
 }
 
 #[test]
