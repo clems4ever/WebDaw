@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { DawEngine, utf8Decode, utf8Encode } from '../js/engine.js';
-import { compare, db, engine, everything, module, peak, renderNative, rms, DEMO, songEnd, SR, tmp, writeProject } from './helpers.mjs';
+import { compare, db, engine, everything, module, peak, pluck, renderNative, rms, DEMO, songEnd, SR, tmp, wav, writeProject } from './helpers.mjs';
 
 // Native code calls the system's maths library (sin, exp, tanh...) and WebAssembly carries its
 // own port of one; they can differ in the last bit of a result. This is how far that may move
@@ -287,4 +287,59 @@ test('what the player needs: meters, device readings, fader previews, panic, ste
   const none = await engine();
   assert.throws(() => none.renderWith({}), /load a project first/);
   none.free();
+});
+
+test('the player never decodes audio itself: a worker prepares it, and taking it costs a block, not seconds', async () => {
+  // a long sample at another rate, which takes the engine a while to decode, resample and stretch
+  const long = wav(pluck(220, 12, 44100), 44100);
+  const commands = [
+    { cmd: 'add_track', name: 'Loop', kind: 'audio' },
+    { cmd: 'add_audio_clip', track: 'loop', path: 'audio/long.wav', start: '1.1.0' },
+    { cmd: 'add_audio_clip', track: 'loop', path: 'audio/long.wav', start: '9.1.0', stretch: 1.25 },
+    { cmd: 'add_track', name: 'Keys', instrument: 'sampler', sample: 'audio/long.wav' },
+  ];
+  const ref = await engine();
+  ref.addFile('audio/long.wav', long);
+  ref.apply(commands);
+  const project = JSON.stringify(ref.project());
+
+  // the player: prepared audio only. Without it the clips are silent, and it says what it lacks
+  const player = await engine();
+  player.preparedOnly(true);
+  player.addFile('audio/long.wav', long); // even with the file at hand, it does not decode it
+  player.load(project);
+  assert.deepEqual(player.missingAudio().map((m) => [m.path, m.stretch]), [['audio/long.wav', 1], ['audio/long.wav', 1.25]]);
+  player.play(true);
+  let t0 = performance.now();
+  assert.equal(rms(player.process(4800)), 0, 'silent until its audio arrives');
+  assert.ok(performance.now() - t0 < 50, 'and no decoding meanwhile');
+
+  // a worker's engine prepares everything the project plays
+  const worker = await engine();
+  worker.addFile('audio/long.wav', long);
+  worker.load(project);
+  const entries = worker.exportAudio();
+  assert.deepEqual(entries.map((x) => x.key).sort(), ['audio/long.wav', 'audio/long.wav\u00001.250000']);
+  assert.ok(entries.every((x) => x.sampleRate === SR && x.frames.length > SR * 2 * 10));
+
+  // handing it over: the next block rebuilds the graph with it, well inside a block's time
+  for (const x of entries) player.importAudio(x.key, x.frames, x.sampleRate);
+  assert.deepEqual(player.missingAudio(), []);
+  player.process(128); // the rebuild
+  const times = [];
+  for (let i = 0; i < 50; i++) { t0 = performance.now(); player.process(128); times.push(performance.now() - t0); }
+  times.sort((a, b) => a - b);
+  assert.ok(times[times.length - 1] < 2.67, `every block in budget: worst ${times.at(-1).toFixed(2)} ms`);
+
+  // and it sounds exactly like an engine that prepared the audio itself
+  ref.seek(0); player.seek(0); ref.play(true); player.play(true);
+  const a = new Float32Array(48000 * 2), b = new Float32Array(48000 * 2);
+  for (let at = 0; at < 48000; at += 128) { a.set(ref.process(128), at * 2); b.set(player.process(128), at * 2); }
+  const c = compare(a, b);
+  assert.ok(c.peak > 0.05 && c.maxDiff === 0, `identical: ${c.maxDiffDb} dBFS, peak ${c.peak}`);
+  // the sampler plays its prepared sample too
+  player.note('keys', 60, 100, true);
+  for (let i = 0; i < 4; i++) player.process(128);
+  assert.ok(rms(player.process(4800)) > 0.01);
+  for (const e of [ref, player, worker]) e.free();
 });

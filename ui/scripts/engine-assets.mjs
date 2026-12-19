@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 const ui = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const out = join(ui, 'public/engine');
 mkdirSync(out, { recursive: true });
-for (const f of ['engine.js', 'worklet.js', 'render-worker.js']) copyFileSync(join(ui, '../wasm/js', f), join(out, f));
+for (const f of ['engine.js', 'worklet.js', 'render-worker.js', 'audio-worker.js']) copyFileSync(join(ui, '../wasm/js', f), join(out, f));
 const wasm = process.env.DAW_WASM || join(ui, '../target/wasm32-unknown-unknown/release/daw_wasm.wasm');
 if (existsSync(wasm)) {
   copyFileSync(wasm, join(out, 'daw.wasm'));

@@ -659,6 +659,22 @@ pub fn resample(input: &[Frame], from_sr: f64, to_sr: f64) -> Vec<Frame> {
     let mut out = vec![[0.0; 2]; out_len];
     let beta = 10.0;
     let i0b = bessel_i0(beta);
+    // The windowed-sinc kernel at PHASES fractional positions between input samples, computed
+    // once; each output sample interpolates between the two nearest (error around -120 dB).
+    // Evaluating the Kaiser window per tap made a minute of audio take most of a minute.
+    const PHASES: usize = 1024;
+    let taps = 2 * half as usize;
+    let mut kernel = vec![0.0f64; (PHASES + 1) * taps];
+    for p in 0..=PHASES {
+        let frac = p as f64 / PHASES as f64;
+        for t in 0..taps {
+            let x = (t as isize - half + 1) as f64 - frac;
+            let w = x / half as f64;
+            if w.abs() < 1.0 {
+                kernel[p * taps + t] = cutoff * sinc(cutoff * x) * bessel_i0(beta * (1.0 - w * w).sqrt()) / i0b;
+            }
+        }
+    }
     // every output sample is independent, so this runs on all cores with identical results
     #[cfg(feature = "native")]
     use rayon::prelude::*;
@@ -669,19 +685,19 @@ pub fn resample(input: &[Frame], from_sr: f64, to_sr: f64) -> Vec<Frame> {
     each.for_each(|(i, o)| {
         let pos = i as f64 / ratio;
         let base = pos.floor() as isize;
+        let fp = (pos - base as f64) * PHASES as f64;
+        let p = (fp as usize).min(PHASES - 1);
+        let a = fp - p as f64;
+        let (k0, k1) = (&kernel[p * taps..(p + 1) * taps], &kernel[(p + 1) * taps..(p + 2) * taps]);
+        let first = base - half + 1;
         let mut l = 0.0;
         let mut r = 0.0;
-        for k in (base - half + 1)..=(base + half) {
+        for t in 0..taps {
+            let k = first + t as isize;
             if k < 0 || k as usize >= input.len() {
                 continue;
             }
-            let x = k as f64 - pos;
-            let w = x / half as f64;
-            if w.abs() >= 1.0 {
-                continue;
-            }
-            let win = bessel_i0(beta * (1.0 - w * w).sqrt()) / i0b;
-            let c = cutoff * sinc(cutoff * x) * win;
+            let c = k0[t] + (k1[t] - k0[t]) * a;
             l += c * input[k as usize][0];
             r += c * input[k as usize][1];
         }

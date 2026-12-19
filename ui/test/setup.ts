@@ -56,11 +56,15 @@ export class FakeWorker {
   postMessage(m: any) {
     this.posted.push(m);
     const frames = 4800, wav = new ArrayBuffer(44 + frames * 8);
-    setTimeout(() => this.onmessage?.({ data: FakeWorker.fail ? { error: FakeWorker.fail } : { wav, frames, peak: 0.5, missing: [] } }), 0);
+    // the audio worker answers with prepared audio, the render worker with a WAV
+    const done = this.url.includes('audio-worker')
+      ? { entries: Object.keys(m.files || {}).map((key) => ({ key, sampleRate: m.sampleRate, frames: new Float64Array(8) })) }
+      : { wav, frames, peak: 0.5, missing: [] };
+    setTimeout(() => this.onmessage?.({ data: FakeWorker.fail ? { error: FakeWorker.fail } : done }), 0);
   }
   terminate() { this.terminated = true; }
 }
-export class FakeWorkletNode extends FakeNode { static all: FakeWorkletNode[] = []; constructor(_c: unknown, public name: string) { super(); FakeWorkletNode.all.push(this); } }
+export class FakeWorkletNode extends FakeNode { static all: FakeWorkletNode[] = []; constructor(_c: unknown, public name: string, public opts?: any) { super(); FakeWorkletNode.all.push(this); } }
 
 beforeEach(() => {
   installServer();

@@ -26,6 +26,8 @@ const eng = {
   /** The project's files, fetched once (the worklet and render workers get copies). */
   files: new Map<string, Uint8Array>(),
   fetching: new Map<string, Promise<Uint8Array | null>>(),
+  /** Audio being prepared in a worker for the player (path and stretch), not asked for twice. */
+  preparing: new Set<string>(),
   /** This browser's socket session (its own relayed notes and transport moves come back marked with it). */
   session: 0,
   /** How long news from the server takes to arrive (half the last request round trip), in seconds. */
@@ -78,6 +80,33 @@ async function giveFiles(paths: string[]) {
   }
 }
 
+/** Prepare audio the player lacks (decoded, resampled to its rate, time-stretched) in a worker,
+ *  from the project's files, and hand it over. Until then those clips are silent; playback never
+ *  stops for it. */
+async function prepareAudio(items: { path: string; stretch: number }[]) {
+  const id = (i: { path: string; stretch: number }) => `${i.path}\u0000${i.stretch}`;
+  const todo = items.filter((i) => !eng.preparing.has(id(i)));
+  const ctx = eng.ctx, project = get().project;
+  if (!todo.length || !ctx || !project) return;
+  todo.forEach((i) => eng.preparing.add(id(i)));
+  try {
+    const module = await engineModule(); if (!module) return;
+    const files: Record<string, Uint8Array> = {};
+    for (const path of new Set(todo.map((i) => i.path))) { const b = await projectFile(path); if (b) files[path] = b.slice(); }
+    if (!Object.keys(files).length) return; // not on the server (any more): nothing to prepare
+    const worker = new Worker(BASE + 'audio-worker.js', { type: 'module' });
+    try {
+      const r = await new Promise<{ entries?: { key: string; sampleRate: number; frames: Float64Array }[]; error?: string }>((resolve, reject) => {
+        worker.onmessage = (e) => resolve(e.data);
+        worker.onerror = (e) => reject(new Error(e.message || 'the audio worker failed'));
+        worker.postMessage({ module, sampleRate: ctx.sampleRate, project: JSON.stringify(project), files });
+      });
+      if (r.error) console.warn('preparing audio:', r.error);
+      if (r.entries?.length && eng.node && eng.ctx === ctx) eng.node.port.postMessage({ type: 'audio', entries: r.entries }, r.entries.map((x) => x.frames.buffer));
+    } finally { worker.terminate(); }
+  } catch (e) { console.warn('preparing audio:', e); } finally { todo.forEach((i) => eng.preparing.delete(id(i))); }
+}
+
 // ----------------------------------------------------------------- player
 
 /** Start the engine in this audio context, playing into `out`; false if it is not served. */
@@ -86,7 +115,9 @@ export async function startEngine(ctx: AudioContext, out: AudioNode): Promise<Au
   if (!module) return null;
   await ctx.audioWorklet.addModule(BASE + 'worklet.js');
   const p = get().project;
-  const node = new AudioWorkletNode(ctx, 'daw-engine', { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { module, project: p ? JSON.stringify(p) : null } });
+  // preparedAudio: the player never decodes audio itself (seconds of work in the audio thread
+  // would stop playback); it asks for what it lacks and a worker prepares it (prepareAudio)
+  const node = new AudioWorkletNode(ctx, 'daw-engine', { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { module, project: p ? JSON.stringify(p) : null, preparedAudio: true } });
   node.port.onmessage = (e) => onEngine(e.data);
   node.connect(out);
   Object.assign(eng, { node, ctx, sent: p, pos: null });
@@ -114,6 +145,7 @@ function onEngine(m: { type: string; [k: string]: unknown }) {
     case 'meters': pushMeters(m.meters as Record<string, [number, number]>); break;
     case 'probe': emitProbe(m as never); break;
     case 'missing': void giveFiles(m.files as string[]); break;
+    case 'need-audio': void prepareAudio(m.items as { path: string; stretch: number }[]); break;
     case 'error': console.warn('engine:', m.message); break;
   }
 }

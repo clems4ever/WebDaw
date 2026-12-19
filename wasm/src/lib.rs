@@ -11,6 +11,7 @@
 
 use daw_core::dsp::Frame;
 use daw_core::engine::Engine;
+use daw_core::instruments::AudioData;
 use daw_core::files::Memory;
 use daw_core::model::Project;
 use daw_core::render::{render_with, RenderOpts};
@@ -30,12 +31,18 @@ pub struct Session {
     text: String,
     /// The loudest sample per track since meters were last read (the engine reports per block).
     peaks: std::collections::BTreeMap<String, [f64; 2]>,
+    /// Use only audio handed over with `import_audio` (the player in the audio thread).
+    prepared_only: bool,
+    /// Audio handed over, kept for every rebuilt graph.
+    imported: std::collections::HashMap<String, Arc<AudioData>>,
+    /// Audio exported by `export_audio`, until the next export.
+    export: Vec<(String, Arc<AudioData>)>,
 }
 
 impl Session {
     pub fn new(sr: f64) -> Session {
         let files = Arc::new(Memory::new());
-        Session { sr, engine: Engine::with_files(sr, files.clone()), files, project: None, stale: false, frames: vec![], out: vec![], text: String::new(), peaks: Default::default() }
+        Session { sr, engine: Engine::with_files(sr, files.clone()), files, project: None, stale: false, frames: vec![], out: vec![], text: String::new(), peaks: Default::default(), prepared_only: false, imported: Default::default(), export: vec![] }
     }
 
     pub fn add_file(&mut self, path: &str, bytes: Vec<u8>) {
@@ -79,6 +86,10 @@ impl Session {
         self.stale = false;
         let Some(p) = self.project.clone() else { return };
         let mut e = Engine::with_files(self.sr, self.files.clone());
+        e.prepared_only = self.prepared_only;
+        for (k, a) in &self.imported {
+            e.insert_audio(k, a.clone());
+        }
         e.loop_range = self.engine.loop_range;
         e.sync(p);
         e.pos = self.engine.pos;
@@ -91,6 +102,28 @@ impl Session {
             self.rebuild();
         }
         &mut self.engine
+    }
+
+    /// Only play audio handed over with `import_audio`: never decode, resample or stretch here.
+    pub fn set_prepared_only(&mut self, on: bool) {
+        self.prepared_only = on;
+        self.engine.prepared_only = on;
+    }
+
+    /// Take audio prepared elsewhere (see `export_audio`); the graph picks it up before the
+    /// next block.
+    pub fn import_audio(&mut self, key: &str, frames: Vec<Frame>, sample_rate: f64) {
+        let a = Arc::new(AudioData { frames, sample_rate });
+        self.engine.insert_audio(key, a.clone());
+        self.imported.insert(key.to_string(), a);
+        self.stale = self.project.is_some();
+    }
+
+    /// Everything this session's engine has prepared for its project (decoded, resampled and
+    /// time-stretched audio), ready to hand to a player.
+    pub fn export_audio(&mut self) -> usize {
+        self.export = self.engine().audio_entries();
+        self.export.len()
     }
 
     /// The files the loaded project refers to that have not been added yet, as a JSON array.
@@ -248,6 +281,83 @@ pub unsafe extern "C" fn daw_project(s: *mut Session) -> usize {
     let s = session(s);
     s.text = s.project_json();
     s.text.len()
+}
+
+/// Play only audio handed over with `daw_import_audio` (on = 1): the player in the audio thread,
+/// which must never spend seconds decoding.
+///
+/// # Safety
+/// `s` from `daw_new`.
+#[no_mangle]
+pub unsafe extern "C" fn daw_prepared_only(s: *mut Session, on: i32) {
+    session(s).set_prepared_only(on != 0);
+}
+
+/// Put the audio the project plays but the engine lacks, as JSON [{"path","stretch"}], in
+/// `daw_text`; returns its length.
+///
+/// # Safety
+/// `s` from `daw_new`.
+#[no_mangle]
+pub unsafe extern "C" fn daw_missing_audio(s: *mut Session) -> usize {
+    let s = session(s);
+    let list: Vec<serde_json::Value> = s.engine().missing_audio().into_iter().map(|(path, stretch)| serde_json::json!({"path": path, "stretch": stretch})).collect();
+    s.text = serde_json::Value::Array(list).to_string();
+    s.text.len()
+}
+
+/// Hand over prepared audio: `frames` interleaved stereo f64 samples at `sample_rate`, under
+/// `key` (as exported).
+///
+/// # Safety
+/// `s` from `daw_new`; `key` readable for `key_len` bytes, `data` for `2 * frames` f64s.
+#[no_mangle]
+pub unsafe extern "C" fn daw_import_audio(s: *mut Session, key: *const u8, key_len: usize, data: *const f64, frames: usize, sample_rate: f64) {
+    let key = text(key, key_len).to_string();
+    let v: Vec<Frame> = if frames == 0 { vec![] } else { std::slice::from_raw_parts(data as *const Frame, frames).to_vec() };
+    session(s).import_audio(&key, v, sample_rate);
+}
+
+/// Snapshot the audio this engine has prepared; returns how many pieces. Read each with
+/// `daw_audio_key` (into `daw_text`), `daw_audio_frames`, `daw_audio_len`, `daw_audio_rate`.
+///
+/// # Safety
+/// `s` from `daw_new`.
+#[no_mangle]
+pub unsafe extern "C" fn daw_export_audio(s: *mut Session) -> usize {
+    session(s).export_audio()
+}
+
+/// # Safety
+/// `s` from `daw_new`; `i` below the count `daw_export_audio` returned.
+#[no_mangle]
+pub unsafe extern "C" fn daw_audio_key(s: *mut Session, i: usize) -> usize {
+    let s = session(s);
+    s.text = s.export[i].0.clone();
+    s.text.len()
+}
+
+/// The address of piece `i`'s interleaved stereo f64 samples.
+///
+/// # Safety
+/// As for `daw_audio_key`.
+#[no_mangle]
+pub unsafe extern "C" fn daw_audio_frames(s: *mut Session, i: usize) -> *const f64 {
+    session(s).export[i].1.frames.as_ptr() as *const f64
+}
+
+/// # Safety
+/// As for `daw_audio_key`.
+#[no_mangle]
+pub unsafe extern "C" fn daw_audio_len(s: *mut Session, i: usize) -> usize {
+    session(s).export[i].1.frames.len()
+}
+
+/// # Safety
+/// As for `daw_audio_key`.
+#[no_mangle]
+pub unsafe extern "C" fn daw_audio_rate(s: *mut Session, i: usize) -> f64 {
+    session(s).export[i].1.sample_rate
 }
 
 /// Put the files the project still needs, as a JSON array, in `daw_text`; returns its length.

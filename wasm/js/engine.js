@@ -161,6 +161,38 @@ export class DawEngine {
     this.#with(enc.encode(track), (p, l) => this.x.daw_track(this.s, p, l, revision, volumeDb, pan));
   }
 
+  /** Play only audio handed over with importAudio: never decode, resample or stretch (the
+   *  player in the audio thread, which must not stop for seconds to do that). */
+  preparedOnly(on) { this.x.daw_prepared_only(this.s, on ? 1 : 0); }
+
+  /** The audio the project plays that this engine lacks: [{path, stretch}]. */
+  missingAudio() {
+    this.x.daw_missing_audio(this.s);
+    return JSON.parse(this.#text());
+  }
+
+  /** Everything this engine prepared for its project: [{key, sampleRate, frames}] (frames:
+   *  interleaved stereo Float64Array copies, to hand to a player with importAudio). */
+  exportAudio() {
+    const n = this.x.daw_export_audio(this.s), out = [];
+    for (let i = 0; i < n; i++) {
+      this.x.daw_audio_key(this.s, i);
+      const key = this.#text(), len = this.x.daw_audio_len(this.s, i);
+      const frames = new Float64Array(this.x.memory.buffer, this.x.daw_audio_frames(this.s, i), len * 2).slice();
+      out.push({ key, sampleRate: this.x.daw_audio_rate(this.s, i), frames });
+    }
+    return out;
+  }
+
+  /** Take prepared audio (as exportAudio gives it). */
+  importAudio(key, frames, sampleRate) {
+    const bytes = frames.length * 8, ptr = this.x.daw_alloc(bytes);
+    new Float64Array(this.x.memory.buffer, ptr, frames.length).set(frames);
+    try {
+      this.#with(enc.encode(key), (kp, kl) => this.x.daw_import_audio(this.s, kp, kl, ptr, frames.length / 2, sampleRate));
+    } finally { this.x.daw_free(ptr, bytes); }
+  }
+
   /** Silence every voice and tail at once. */
   panic() { this.x.daw_panic(this.s); }
 
