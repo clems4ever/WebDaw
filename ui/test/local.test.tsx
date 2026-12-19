@@ -42,7 +42,9 @@ beforeEach(async () => {
   stopLocal(); _local.unavailable = '';
   _midi.state.held.clear();
   await loadSong({ socket: true });
-  (globalThis as any).AudioContext = class extends FakeAudioContext { audioWorklet = { addModule: async (u: string) => { modules.push(u); } }; };
+  // the same fake, noting which worklet modules are loaded into it
+  const addModule = async (u: string) => { modules.push(u); };
+  (globalThis as any).AudioContext = class extends FakeAudioContext { audioWorklet = { addModule } as unknown as FakeAudioContext['audioWorklet']; };
   await initMidi();
   set({ sel: { track: 'bass', clip: null } });
 });
