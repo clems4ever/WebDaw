@@ -1,11 +1,9 @@
 //! The Web DAW's core: the project model and its commands, the audio engine with its built-in
 //! instruments and effects, and offline rendering. It has no server in it, so it builds both
-//! natively (with the `native` feature: CLAP plugins, parallel tracks, files on disk) and for
-//! the browser (`wasm32-unknown-unknown`, without it).
+//! natively (with the `native` feature: tracks processed in parallel) and for the browser
+//! (`wasm32-unknown-unknown`, without it), where every sound of the app is made.
 
 pub mod analyze;
-#[cfg(feature = "native")]
-pub mod clap_host;
 pub mod clock;
 pub mod commands;
 pub mod devices;

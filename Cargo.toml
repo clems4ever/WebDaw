@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "core", "wasm", "testplugins/clap-test", "tools/fake-google"]
+members = [".", "core", "wasm", "tools/fake-google"]
 
 [package]
 name = "daw"

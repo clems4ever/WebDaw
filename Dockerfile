@@ -29,7 +29,6 @@ COPY core ./core
 COPY wasm ./wasm
 COPY api ./api
 COPY tools ./tools
-COPY testplugins ./testplugins
 # the server, and the same engine built for the browser, which plays live notes there
 # (served as /engine/daw.wasm)
 RUN --mount=type=cache,target=/usr/local/cargo/registry \

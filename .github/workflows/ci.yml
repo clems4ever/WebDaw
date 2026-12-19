@@ -39,15 +39,15 @@ jobs:
       - name: Lint
         run: cargo clippy --release --workspace --all-targets -- -D warnings
       - name: Tests with coverage (at least 85% of lines)
-        # the test CLAP plugin and the fake Google's one-line main are test tooling, not the product
+        # the fake Google's one-line main is test tooling, not the product
         run: >
           cargo llvm-cov --release --workspace
-          --ignore-filename-regex '(testplugins/|tools/fake-google/src/main\.rs)'
+          --ignore-filename-regex 'tools/fake-google/src/main\.rs'
           --fail-under-lines 85
           --lcov --output-path lcov.info
       - name: Coverage summary
         if: always()
-        run: cargo llvm-cov report --release --ignore-filename-regex '(testplugins/|tools/fake-google/src/main\.rs)' --summary-only
+        run: cargo llvm-cov report --release --ignore-filename-regex 'tools/fake-google/src/main\.rs' --summary-only
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: server-coverage, path: lcov.info }

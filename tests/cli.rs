@@ -18,7 +18,7 @@ fn tmp(name: &str) -> PathBuf {
 }
 
 fn run(args: &[&str]) -> Output {
-    Command::new(DAW).args(args).env_remove("DAW_TOKEN").env("DAW_CLAP_INPROCESS", "1").output().unwrap()
+    Command::new(DAW).args(args).env_remove("DAW_TOKEN").output().unwrap()
 }
 fn out(o: &Output) -> String {
     String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr)
@@ -56,8 +56,9 @@ fn usage_render_and_mistakes() {
 
     let o = run(&["render", "--project", dir.to_str().unwrap(), "--bits", "8"]);
     assert!(!o.status.success() && out(&o).contains("--bits must be"));
+    // there is no plugin hosting: its old internal commands are unknown, so the usage is shown
     let o = run(&["plugin-scan"]);
-    assert!(!o.status.success() && out(&o).contains("internal command"));
+    assert!(out(&o).contains("USAGE:") && !out(&o).contains("plugin"), "{}", out(&o));
     let o = run(&["call"]);
     assert!(!o.status.success() && out(&o).contains("usage: daw call"));
     let o = run(&["call", "get_project", "{not json"]);
@@ -87,7 +88,7 @@ impl Server {
         std::fs::write(web.join("index.html"), "<!doctype html><title>app</title>").unwrap();
         let mut args = vec!["serve".to_string(), "--data".into(), data.display().to_string(), "--port".into(), port.to_string(), "--web".into(), web.display().to_string()];
         args.extend(extra.iter().map(|s| s.to_string()));
-        let mut child = Command::new(DAW).args(&args).env("DAW_CLAP_INPROCESS", "1").stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut child = Command::new(DAW).args(&args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
         let first = lines.next().unwrap().unwrap();
         assert!(first.contains("Web DAW serving"), "{first}");
@@ -231,7 +232,7 @@ fn serve_configured_from_the_environment() {
     let mut child = Command::new(DAW).arg("serve")
         .env("DAW_DATA", &data).env("DAW_HOST", "127.0.0.1").env("DAW_PORT", port.to_string()).env("DAW_WEB", &web)
         .env("DAW_PUBLIC_URL", "https://daw.example/").env("GOOGLE_CLIENT_ID", "id").env("GOOGLE_CLIENT_SECRET_FILE", &secret)
-        .env("DAW_OAUTH_AUTH_URL", "https://accounts.example/auth").env("DAW_CLAP_INPROCESS", "1")
+        .env("DAW_OAUTH_AUTH_URL", "https://accounts.example/auth")
         .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     let banner: Vec<String> = (0..4).map(|_| lines.next().unwrap().unwrap()).collect();

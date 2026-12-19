@@ -47,21 +47,12 @@ pub fn registry() -> &'static Vec<DeviceSpec> {
 }
 
 pub fn spec(kind: &str) -> Option<&'static DeviceSpec> {
-    if kind.starts_with("clap:") {
-        #[cfg(feature = "native")]
-        return crate::clap_host::spec(kind);
-        #[cfg(not(feature = "native"))]
-        return None;
-    }
     registry().iter().find(|d| d.kind == kind)
 }
 
-/// Built-in devices followed by the CLAP plugins found on this machine.
+/// Every device kind.
 pub fn all() -> Vec<&'static DeviceSpec> {
-    #[cfg(feature = "native")]
-    return registry().iter().chain(crate::clap_host::plugins().iter().map(|p| p.spec)).collect();
-    #[cfg(not(feature = "native"))]
-    return registry().iter().collect();
+    registry().iter().collect()
 }
 
 fn build() -> Vec<DeviceSpec> {

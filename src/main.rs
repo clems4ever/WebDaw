@@ -96,30 +96,6 @@ fn main() {
     let cmd = args.pos.first().map(|s| s.as_str()).unwrap_or("");
     let project = PathBuf::from(args.flags.get("project").cloned().unwrap_or_else(|| "projects/default".into()));
     let data = PathBuf::from(flag_or_env(&args, "data", "DAW_DATA").unwrap_or_else(|| "data".into()));
-    // plugin child processes: these load plugin code so the server never has to
-    if matches!(cmd, "plugin-scan" | "plugin-host" | "plugin-presets" | "plugin-preset") {
-        let result = match (cmd, &args.pos[1..]) {
-            ("plugin-scan", [file]) => daw::clap_host::child_scan(Path::new(file)),
-            ("plugin-presets", [file]) => daw::clap_host::child_presets(Path::new(file)),
-            ("plugin-preset", [file, kind, preset, out]) => daw::clap_host::child_preset(Path::new(file), kind, Path::new(preset), Path::new(out)),
-            ("plugin-host", [file, kind, sr, socket]) => daw::clap_host::child_host(Path::new(file), kind, sr.parse().unwrap_or(48000.0), Path::new(socket)),
-            _ => Err("internal command; not meant to be run by hand".to_string()),
-        };
-        if let Err(e) = result {
-            eprintln!("daw {cmd}: {e}");
-            std::process::exit(1);
-        }
-        return;
-    }
-    // plugins shared by every project of this server
-    let plugins = if cmd == "render" { project.join("plugins") } else { data.join("plugins") };
-    daw::clap_host::add_search_dirs(vec![plugins.clone()]);
-    std::env::set_var("DAW_CLAP_DIRS", plugins);
-    if std::env::var("DAW_CLAP_INPROCESS").map(|v| v != "1").unwrap_or(true) {
-        if let Ok(exe) = std::env::current_exe() {
-            daw::clap_host::use_sandbox(exe);
-        }
-    }
     let result = match cmd {
         "serve" => serve(&args, &data),
         "import" => import(&args, &data),

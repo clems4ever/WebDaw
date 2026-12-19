@@ -2,11 +2,13 @@
 
 This is a clean-room DAW (Digital audio workstation) implementation for Linux (so it is agentic and headless-friendly).
 
-It currently has a built-in sampler and supports Surge-XT (an open-source and powerful Linux-compatible synth).
+Its synth, drum machine, sampler and effects are built in. All sound is made in the browser:
+the server never runs sound-making code, so instruments from untrusted sources can only ever run
+where a user chose to trust them.
 
 Advantages over a classical DAW:
 - Agentic-friendly (agent can control headlessly, or user can comment directly in the interface for the agent to execute changes)
-- Multiplayer-friendly with host/client setup (host renders and multiple web clients can edit)
+- Multiplayer-friendly (the server keeps the project and keeps everyone in step; each listener's browser plays the song)
 
 Current limitations:
 - Lack of supported VSTs (stock filters and effects are implemented, but commercial ones are mostly not supported on Linux)
@@ -190,23 +192,10 @@ daw call render --project <id> '{}'      # writes a WAV and returns loudness, pe
   limiter's ceiling.
 - **Audio tracks**: WAV import, recording from the browser microphone, waveforms, gain,
   offset, transpose, time-stretch with pitch kept, fades, split and mute for comping.
-- **Plugins**: CLAP plugins found in `$CLAP_PATH`, `~/.clap`, `/usr/lib/clap`,
-  `/usr/local/lib/clap` or `<project>/plugins` appear as devices named `clap:<plugin id>`,
-  with their parameters available to commands, automation and the UI. Each plugin instance
-  runs in its own child process; one that crashes or hangs is bypassed and the server keeps
-  running. `DAW_CLAP_INPROCESS=1` loads plugins into the server instead.
-- **Plugin patches**: a plugin's own presets are found through its CLAP preset discovery
-  factory and loaded with `"patch"` on `add_track`, `add_device` or `set_device`, by name
-  (`"Basses/Bass 2"`, or just `"Bass 2"` when only one patch is called that) or by file path.
-  `describe "patches:<kind>"` lists the folders and `describe "patches:<kind> warm pad"`
-  searches the names. The plugin loads the file itself; the state it ends up in is saved in
-  the project (`plugin-state/`), restored before params on every render, and params set
-  afterwards adjust the patch. `"patch": null` returns to the plugin's starting sound.
 - **Web UI**: arrangement, piano roll, a purpose-built panel for every device (EQ curve with
   draggable bands over a live before/after spectrum, compressor transfer curve with gain
   reduction history, limiter, filter, reverb tail, delay taps, saturation curve, stereo field,
-  synth with envelope and filter editors, drum pads, sampler map; CLAP plugins get a knob per
-  parameter). Controls are heard while they move and saved as one undo step on release.
+  synth with envelope and filter editors, drum pads, sampler map). Controls are heard while they move and saved as one undo step on release.
   The mixer is the first tab, with a channel strip per track that follows the track selected
   in the arrangement: one send slot per bus (so a bus reads across
   the mixer as a row, and shows what it receives), output routing, pan, fader and meter.
@@ -306,7 +295,7 @@ shown in the dialog, which keeps the text.
 ## Tests
 
 ```sh
-cargo test --release --workspace         # engine, CLAP hosting, the HTTP API (signing in through tools/fake-google)
+cargo test --release --workspace         # engine, the HTTP API (signing in through tools/fake-google)
 cd ui && npm test                        # the web interface, in headless Chromium (see ui/README.md)
 
 # the browser engine
@@ -332,9 +321,7 @@ operation of the spec is routed. The audio tests measure the sound rather than o
 code: render determinism,
 limiter ceiling, sample-accurate note starts, a latency-compensation null test, oscillator
 and saturator aliasing, the loudness meter against a reference, sidechain ducking, stems
-summing to the mix, time-stretch pitch and level, split clips nulling against the original,
-and CLAP hosting against real plugin binaries (built from `testplugins/clap-test`), including
-a plugin that aborts mid-render.
+summing to the mix, time-stretch pitch and level, and split clips nulling against the original.
 
 The browser test drives headless Chromium and edits the project it is pointed at. Run it
 against a scratch project, never one you care about.
@@ -347,21 +334,14 @@ against a scratch project, never one you care about.
   Listeners stay in step to within the network's delay, not sample for sample.
 - **Agents can only hear the song while someone has it open**: their renders are made by an
   open editor's browser.
-- **Plugin support is CLAP on Linux only.** VST3 and LV2 are not implemented, and plugin GUIs
-  are not shown. Plugin state is saved when a patch is loaded, not captured from a running
-  plugin, so anything changed outside params and patches is not kept. Patches need a plugin
-  with the CLAP preset-load extension; the patch list is shared by all plugins in one file,
-  and the web UI does not browse patches yet. The host is tested against the test plugins in
-  this repository and has been run with Surge XT 1.3.4, whose 3008 factory and third-party
-  patches all load. Surge XT needs its data folder where it looks for it
-  (`~/.local/share/surge-xt`, `/usr/share/surge-xt`, or `$XDG_DATA_HOME/surge-xt`), and most
-  of its patches do not render identically twice (free-running oscillators and LFOs).
+- **No third-party plugins.** The server used to host CLAP plugins; it no longer runs any
+  code that makes sound, and plugins are native code that cannot run in a browser. Devices
+  written by agents will be WebAssembly that runs in the browser of whoever opens them.
 - **Time-stretch is WSOLA.** It keeps pitch and level and suits vocals and sustained material
   at moderate ratios; sharp transients can double at large ratios. It is not a substitute for
   the dedicated stretch engines in commercial DAWs.
 - **Recording alignment is estimated** from the browser's reported latency; nudge a take with
   Alt-drag if it sits early or late.
-- **MIDI keyboard input plays live** but is not yet recorded into clips.
 - **Samples are held in memory as 64-bit float at the engine rate**, so a large multi-sampled
   instrument costs RAM (a 65 MB piano uses about 0.4 GB, and as much again the first time it
   is rendered at 2×). The first load of a big instrument takes a few seconds.
