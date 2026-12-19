@@ -225,6 +225,11 @@ fn the_shared_transport() {
     assert!(text(&a, "transport", json!({"action":"play"})).starts_with("playing"));
     let ev: Value = serde_json::from_str(&events.blocking_recv().unwrap()).unwrap();
     assert_eq!((ev["type"].as_str(), ev["playing"].as_bool()), (Some("transport"), Some(true)), "every listener is told");
+    assert!(ev["by"].is_null(), "an agent's move is nobody's echo");
+    // an editor's move names it, so that editor (which moved its own engine) does not move again
+    text(&a, "transport", json!({"action":"seek","position":2,"session":7}));
+    let ev: Value = serde_json::from_str(&events.blocking_recv().unwrap()).unwrap();
+    assert_eq!((ev["tick"].as_f64(), ev["by"].as_u64()), (Some(1920.0), Some(7)));
     std::thread::sleep(std::time::Duration::from_millis(120));
     assert!(a.transport_now().tick > 100.0, "the position runs on the clock");
     let t = text(&a, "transport", json!({"action":"loop","from":"1.1.0","to":"1.2.0"}));
@@ -239,13 +244,13 @@ fn the_shared_transport() {
     assert_eq!(a.transport_now().tick, 0.0);
     // without a loop the song stops at its end, for everyone
     let end = { let p = a.project(); p.length.max(p.content_end()) as f64 };
-    a.move_transport(Move::Seek(end - 60.0));
-    a.move_transport(Move::Play);
+    a.move_transport(Move::Seek(end - 60.0), None);
+    a.move_transport(Move::Play, None);
     std::thread::sleep(std::time::Duration::from_millis(400));
     let t = a.transport_now();
     assert!(!t.playing && t.tick == end, "{t:?}");
     // playing again from the end starts from the top
-    a.move_transport(Move::Play);
+    a.move_transport(Move::Play, None);
     assert!(a.transport_now().tick < 200.0);
     refusal(&a, "transport", json!({"action":"loop","from":"2.1.0","to":"1.1.0"}), "after loop start");
     refusal(&a, "transport", json!({"action":"loop","from":"2.1.0"}), "both");

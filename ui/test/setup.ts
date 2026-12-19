@@ -11,6 +11,7 @@ import { notifications } from '@mantine/notifications';
 import { live, useDaw } from '../src/state/store';
 import { installServer } from './server';
 import { resetMeters } from '../src/lib/meters';
+import { setSession } from '../src/state/engine';
 
 const initial = useDaw.getState();
 
@@ -73,6 +74,7 @@ beforeEach(() => {
   FakeWorkletNode.all = [];
   (globalThis as any).Worker = FakeWorker;
   FakeWorker.all = []; FakeWorker.fail = '';
+  setSession(0); // no socket session until a test's hello
 });
 
 afterEach(async () => {

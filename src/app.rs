@@ -166,8 +166,9 @@ impl App {
         t
     }
 
-    /// Move the shared transport and tell every listener.
-    pub fn move_transport(self: &Arc<Self>, m: Move) {
+    /// Move the shared transport and tell every listener; `by` is the socket session of the
+    /// editor that moved it, if one did (its own engine has moved already).
+    pub fn move_transport(self: &Arc<Self>, m: Move, by: Option<u64>) {
         let (tempo, end) = self.timing();
         let state = {
             let mut t = self.transport.lock().unwrap();
@@ -191,7 +192,7 @@ impl App {
             t.generation += 1;
             t.clone()
         };
-        self.emit_transport(&state);
+        self.emit_transport(&state, by);
         // without a loop, the song stops at its end for everyone at once
         if state.playing && state.loop_range.is_none() {
             let left = (end - state.tick).max(0.0) / (tempo / 60.0 * PPQ as f64);
@@ -214,13 +215,13 @@ impl App {
                     t.generation += 1;
                     t.clone()
                 };
-                app.emit_transport(&stopped);
+                app.emit_transport(&stopped, None);
             });
         }
     }
 
-    fn emit_transport(&self, t: &Transport) {
-        self.emit(json!({"type": "transport", "playing": t.playing, "tick": t.tick, "loop": t.loop_range}));
+    fn emit_transport(&self, t: &Transport, by: Option<u64>) {
+        self.emit(json!({"type": "transport", "playing": t.playing, "tick": t.tick, "loop": t.loop_range, "by": by}));
     }
 
     /// Render in a browser: the latest connected editor of this project renders `opts` with its

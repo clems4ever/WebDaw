@@ -7,7 +7,7 @@ import { askText, confirm, errMsg, toast } from '../lib/ui';
 import { binary, client, ok } from '../api/client';
 import { bumpRedraw, emitReconnect, get, live, nkey, set } from './store';
 import { midiRecording, startMidiRecord, stopMidiRecord } from './midi';
-import { engineNote, enginePanic, engineTransport, exportWav, followTransport, heardTick, offerToRender, relayedNote, renderJob, setSession, startEngine, stopEngine } from './engine';
+import { engineNote, enginePanic, engineTransport, exportWav, followTransport, heardTick, mySession, noteRoundTrip, offerToRender, relayedNote, renderJob, setSession, startEngine, stopEngine } from './engine';
 
 // ---------------------------------------------------------------- lookups
 export const project = () => get().project;
@@ -34,7 +34,15 @@ export function actorKind(actor: string | undefined | null): 'me' | 'person' | '
 export function pid() { const p = get().pid; if (!p) throw new Error('No project is open.'); return p; }
 const inProject = () => ({ params: { path: { pid: pid() } } });
 type TransportBody = { action: 'play' | 'stop' | 'seek' | 'loop' | 'status' | 'panic'; position?: number; from?: number; to?: number };
-export const transportCall = async (body: TransportBody) => ok(client.POST('/api/projects/{pid}/transport', { ...inProject(), body }));
+/** Move the shared transport. It says which editor moved it (this one's socket session), so its
+ *  echo does not move the engine here again; the round trip also tells how late the server's
+ *  news of other people's moves arrives. */
+export const transportCall = async (body: TransportBody) => {
+  const t0 = performance.now(), session = mySession();
+  const r = await ok(client.POST('/api/projects/{pid}/transport', { ...inProject(), body: session ? { ...body, session } : body }));
+  noteRoundTrip(performance.now() - t0);
+  return r;
+};
 export const songPeaks = async (path: string) => ok(client.GET('/api/projects/{pid}/peaks', { params: { path: { pid: pid() }, query: { path } } }));
 export const getWebhook = async () => ok(client.GET('/api/projects/{pid}/webhook', inProject()));
 export const putWebhook = async (url: string) => ok(client.POST('/api/projects/{pid}/webhook', { ...inProject(), body: { url } }));
@@ -119,7 +127,7 @@ export function connect() {
       live.transport = { tick: ev.tick, at: performance.now() };
       const loop = ev.loop || null, cur = get().loop;
       if (was !== ev.playing || JSON.stringify(loop) !== JSON.stringify(cur)) set((s) => ({ playing: ev.playing, loop, view: was !== ev.playing ? { ...s.view, free: false } : s.view }));
-      followTransport(ev.playing, ev.tick, loop);
+      followTransport(ev.playing, ev.tick, loop, ev.by);
       if (was && !ev.playing && rec.on && rec.frames) stopRecord();
       if (was && !ev.playing && midiRecording()) stopMidiRecord();
     } else if (ev.type === 'note') {

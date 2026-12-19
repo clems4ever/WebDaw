@@ -377,6 +377,9 @@ pub struct TransportRequest {
     pub to: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor: Option<String>,
+    /// The WebSocket session (from its hello) of the editor making the move. The transport event that follows names it in `by`, so that editor, which already moved its own engine, does not move again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
