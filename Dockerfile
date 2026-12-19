@@ -22,6 +22,8 @@ WORKDIR /src
 # the whole workspace (its members are listed in Cargo.toml), without the web interface
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY src ./src
+COPY core ./core
+COPY wasm ./wasm
 COPY api ./api
 COPY tools ./tools
 COPY testplugins ./testplugins

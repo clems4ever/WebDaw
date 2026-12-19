@@ -655,8 +655,13 @@ pub fn resample(input: &[Frame], from_sr: f64, to_sr: f64) -> Vec<Frame> {
     let beta = 10.0;
     let i0b = bessel_i0(beta);
     // every output sample is independent, so this runs on all cores with identical results
+    #[cfg(feature = "native")]
     use rayon::prelude::*;
-    out.par_iter_mut().enumerate().for_each(|(i, o)| {
+    #[cfg(feature = "native")]
+    let each = out.par_iter_mut().enumerate();
+    #[cfg(not(feature = "native"))]
+    let each = out.iter_mut().enumerate();
+    each.for_each(|(i, o)| {
         let pos = i as f64 / ratio;
         let base = pos.floor() as isize;
         let mut l = 0.0;

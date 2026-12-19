@@ -1,21 +1,13 @@
-pub mod analyze;
+// The project model, commands and engine live in daw-core (they also build for the browser);
+// they are re-exported so the server and its tests keep using daw::engine and the like.
+pub use daw_core::{analyze, clap_host, clock, commands, devices, dsp, effects, engine, files, instruments, model, render, time, wav};
+
 pub mod api;
 pub mod app;
-pub mod clap_host;
-pub mod commands;
-pub mod devices;
-pub mod dsp;
-pub mod effects;
-pub mod engine;
 pub mod image;
-pub mod instruments;
-pub mod model;
-pub mod render;
 pub mod store;
 pub mod summary;
-pub mod time;
 pub mod tools;
-pub mod wav;
 pub mod auth;
 pub mod db;
 pub mod hub;

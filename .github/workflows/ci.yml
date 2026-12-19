@@ -75,6 +75,36 @@ jobs:
         if: always()
         with: { name: ui-coverage, path: ui/coverage }
 
+  wasm:
+    name: Browser engine (WebAssembly build, null tests, AudioWorklet)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add wasm32-unknown-unknown && rustup component add clippy
+      - uses: Swatinem/rust-cache@v2
+        with: { key: wasm }
+      - name: Build (the native renderer to compare with, and the WebAssembly engine)
+        run: |
+          cargo build --release --bin daw
+          cargo build --release -p daw-wasm --target wasm32-unknown-unknown
+      - name: Lint (the WebAssembly build and the core without native features)
+        run: |
+          cargo clippy --release -p daw-wasm --target wasm32-unknown-unknown -- -D warnings
+          cargo clippy --release -p daw-core --no-default-features --all-targets -- -D warnings
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: wasm/package-lock.json }
+      - run: npm ci
+        working-directory: wasm
+      - run: npx playwright install --with-deps chromium
+        working-directory: wasm
+      # renders match the native ones sample for sample, playing block by block matches, and
+      # Chromium runs it in a real AudioWorklet (offline: bit-identical; live: keeps up)
+      - name: Tests
+        run: npm test
+        working-directory: wasm
+      - uses: actions/upload-artifact@v4
+        with: { name: daw-wasm, path: target/wasm32-unknown-unknown/release/daw_wasm.wasm }
+
   docker:
     name: Docker image (build only)
     runs-on: ubuntu-latest

@@ -30,7 +30,10 @@ pub trait Effect: Send + Sync {
 
 pub fn create_effect(kind: &str, sr: f64) -> Option<Box<dyn Effect>> {
     if kind.starts_with("clap:") {
+        #[cfg(feature = "native")]
         return crate::clap_host::create_effect(kind, sr);
+        #[cfg(not(feature = "native"))]
+        return None;
     }
     Some(match kind {
         "eq" => Box::new(Eq::new(sr)),

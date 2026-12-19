@@ -51,6 +51,7 @@ pub fn create_instrument(kind: &str, sr: f64, seed: u64) -> Option<Box<dyn Instr
         "synth" => Some(Box::new(Synth::new(sr, seed))),
         "drums" => Some(Box::new(Drums::new(sr, seed))),
         "sampler" => Some(Box::new(Sampler::new(sr))),
+        #[cfg(feature = "native")]
         k if k.starts_with("clap:") => crate::clap_host::create_instrument(k, sr),
         _ => None,
     }

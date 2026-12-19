@@ -256,6 +256,29 @@ impl Project {
         self.tracks.iter().flat_map(|t| t.clips.iter()).map(|c| c.start + c.length).max().unwrap_or(0)
     }
 
+    /// Every file the project refers to, relative to its folder, each once: clips' audio,
+    /// samplers' samples and zones, and saved plugin states. What a client without the folder
+    /// (the browser) has to fetch before the project sounds complete.
+    pub fn files(&self) -> Vec<String> {
+        let mut v: Vec<String> = vec![];
+        let mut add = |p: &str| {
+            if !v.iter().any(|x| x == p) {
+                v.push(p.to_string());
+            }
+        };
+        for t in &self.tracks {
+            for c in &t.clips {
+                if let Some(a) = &c.audio {
+                    add(&a.path);
+                }
+            }
+            for d in t.devices() {
+                d.sample.iter().chain(d.zones.iter().map(|z| &z.path)).chain(d.state.iter()).for_each(|p| add(p));
+            }
+        }
+        v
+    }
+
     pub fn all_ids(&self) -> Vec<String> {
         let mut v = vec![];
         for t in &self.tracks {

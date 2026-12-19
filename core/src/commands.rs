@@ -313,7 +313,7 @@ fn make_device(p: &Project, track_id: &str, kind: &str, o: &Map<String, Value>) 
         let hint = suggest(kind, kinds.iter()).map(|s| format!("; did you mean \"{s}\"")).unwrap_or_default();
         format!("unknown device kind \"{kind}\"{hint}. Kinds: {}", kinds.join(", "))
     })?;
-    let mut d = Device { id: unique_id(&format!("{track_id}/{}", if kind.starts_with("clap:") { crate::clap_host::short_name(kind) } else { kind.to_string() }), &p.all_ids()), kind: kind.to_string(), params: spec.defaults(), bypass: false, sidechain: None, sample: None, zones: vec![], state: None, patch: None };
+    let mut d = Device { id: unique_id(&format!("{track_id}/{}", if kind.starts_with("clap:") { plugin_short_name(kind) } else { kind.to_string() }), &p.all_ids()), kind: kind.to_string(), params: spec.defaults(), bypass: false, sidechain: None, sample: None, zones: vec![], state: None, patch: None };
     apply_device_fields(p, &mut d, o)?;
     Ok(d)
 }
@@ -770,7 +770,7 @@ pub fn apply_command(p: &mut Project, cmd: &Value) -> R<Value> {
                         sub.insert(k.to_string(), v.clone());
                     }
                 }
-                let mut d = Device { id: format!("{id}/{}", if ik.starts_with("clap:") { crate::clap_host::short_name(ik) } else { ik.to_string() }), kind: spec.kind.to_string(), params: spec.defaults(), bypass: false, sidechain: None, sample: None, zones: vec![], state: None, patch: None };
+                let mut d = Device { id: format!("{id}/{}", if ik.starts_with("clap:") { plugin_short_name(ik) } else { ik.to_string() }), kind: spec.kind.to_string(), params: spec.defaults(), bypass: false, sidechain: None, sample: None, zones: vec![], state: None, patch: None };
                 apply_device_fields(p, &mut d, &sub)?;
                 t.instrument = Some(d);
             } else if o.contains_key("instrument") || o.contains_key("preset") || o.contains_key("patch") || o.contains_key("params") {
@@ -1313,6 +1313,14 @@ fn automation_range(p: &Project, ti: usize, target: &str) -> R<AutoRange> {
             Ok(AutoRange::Param(d.kind.clone(), param.to_string()))
         }
     }
+}
+
+/// The short name a plugin's device ids use ("clap:com.vendor.super-synth" -> "super-synth").
+fn plugin_short_name(kind: &str) -> String {
+    #[cfg(feature = "native")]
+    return crate::clap_host::short_name(kind);
+    #[cfg(not(feature = "native"))]
+    return kind.rsplit(['.', ':']).next().unwrap_or(kind).to_string();
 }
 
 #[cfg(test)]
