@@ -8,6 +8,7 @@ import { pushMeters } from '../lib/meters';
 import { binary, client, ok } from '../api/client';
 import { bumpRedraw, emitProbe, emitReconnect, get, live, nkey, set } from './store';
 import { midiRecording, startMidiRecord, stopMidiRecord } from './midi';
+import { startLocal, stopLocal } from './local';
 
 // ---------------------------------------------------------------- lookups
 export const project = () => get().project;
@@ -178,6 +179,7 @@ async function startAudio() {
       live.audio = { ctx, node, gain };
       wsSend({ type: 'audio', on: true });
       set({ audioOn: true });
+      if (get().midiStatus === 'on') void startLocal(); // a keyboard is there: play it here
     } catch (e) { toast('Could not start audio: ' + errMsg(e), 'err'); }
 }
 /** Gain for the listening volume: a squared curve, so the slider feels even to the ear (100 = unity). */
@@ -206,6 +208,7 @@ export function toggleMonitorMute() {
 }
 export function audioOff() {
   if (!live.audio) return;
+  stopLocal();
   wsSend({ type: 'audio', on: false });
   live.audio.ctx.close(); live.audio = null;
   set({ audioOn: false });

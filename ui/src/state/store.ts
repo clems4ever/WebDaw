@@ -51,6 +51,11 @@ export interface DawState {
   midiOff: string[];
   midiSeen: Record<string, number>;
   midiQuantize: string;
+  /** Live notes played by an engine in this browser (low latency), whether it is running, and
+   *  why it cannot be when it is not available. */
+  localMonitor: boolean;
+  localReady: boolean;
+  localProblem: string;
   clipboard: ClipboardData | null;
   comments: Comment[];
   commentsOpen: boolean;
@@ -77,6 +82,7 @@ export const useDaw = create<DawState>(() => ({
   connected: false, audioOn: false, recording: false,
   midiStatus: 'off', midiDevices: [], midiOff: JSON.parse(localStorage.getItem('daw-midi-off') || '[]'), midiSeen: {},
   midiQuantize: localStorage.getItem('daw-midi-quantize') || 'Off',
+  localMonitor: localStorage.getItem('daw-local-monitor') !== '0', localReady: false, localProblem: '',
   monitorVolume: Number.isFinite(storedVolume) ? Math.max(0, Math.min(100, storedVolume)) : 80,
   monitorMuted: localStorage.getItem('daw-monitor-muted') === '1',
   clipboard: null, comments: [], commentsOpen: storedComments, composing: null,
