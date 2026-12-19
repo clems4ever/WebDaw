@@ -131,6 +131,39 @@ export class DawEngine {
     return this.view;
   }
 
+  /** Render with options {from, to (ticks; default the whole song), tail, oversample, tracks,
+   *  dry_master} at the engine's rate (a copy, interleaved stereo). */
+  renderWith(opts = {}) {
+    const n = Number(this.#with(enc.encode(JSON.stringify(opts)), (p, l) => this.x.daw_render_json(this.s, p, l)));
+    if (n < 0) throw new Error(this.#text());
+    return new Float32Array(this.x.memory.buffer, this.x.daw_out(this.s), n * 2).slice();
+  }
+
+  /** Each track's loudest sample since the last call: {track: [left, right]}. */
+  meters() {
+    this.x.daw_meters(this.s);
+    return JSON.parse(this.#text());
+  }
+
+  /** Choose the devices to measure: [{id, fft}]. */
+  setProbes(list) {
+    this.#with(enc.encode(JSON.stringify(list || [])), (p, l) => this.x.daw_set_probes(this.s, p, l));
+  }
+
+  /** What the watched devices measured (levels, gain reduction, spectra). */
+  probes() {
+    this.x.daw_probes(this.s);
+    return JSON.parse(this.#text());
+  }
+
+  /** Hear a fader or pan being dragged: offsets on what `revision` of the project sets. */
+  track(track, revision, volumeDb, pan) {
+    this.#with(enc.encode(track), (p, l) => this.x.daw_track(this.s, p, l, revision, volumeDb, pan));
+  }
+
+  /** Silence every voice and tail at once. */
+  panic() { this.x.daw_panic(this.s); }
+
   /** Render ticks [from, to) plus `tail` seconds offline (a copy, interleaved stereo). */
   render(from, to, tail = 2, oversample = 1) {
     const n = Number(this.x.daw_render(this.s, from, to, tail, oversample));

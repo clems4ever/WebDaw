@@ -238,3 +238,53 @@ test('the UTF-8 codec used where the worklet has no TextEncoder agrees with the 
     assert.equal(utf8Decode(new TextEncoder().encode(t)), t);
   }
 });
+
+test('what the player needs: meters, device readings, fader previews, panic, stems', async () => {
+  const project = readFileSync(join(DEMO, 'project.json'), 'utf8');
+  const e = await engine();
+  e.load(project);
+  e.seek(960 * 4 * 16); // into the song, where everything plays
+  e.play(true);
+  for (let i = 0; i < 40; i++) e.process(128);
+  // meters: each track's loudest sample since the last read, then reset
+  const m = e.meters();
+  assert.ok(m.kick?.[0] > 0 && m.master?.[0] > 0, JSON.stringify(m).slice(0, 200));
+  assert.deepEqual(e.meters(), {}, 'read once');
+  // device readings for the devices asked about
+  const p = JSON.parse(project);
+  const eq = p.tracks.flatMap((t) => t.effects).find((d) => d.kind === 'eq').id;
+  e.setProbes([{ id: eq, fft: true }]);
+  for (let i = 0; i < 40; i++) e.process(128);
+  const r = e.probes();
+  assert.equal(r[0]?.id, eq);
+  assert.ok(Array.isArray(r[0].post) && r[0].post.length > 10, 'with a spectrum');
+  e.setProbes([]);
+  assert.deepEqual(e.probes(), []);
+  // a fader being dragged: offsets on the revision playing
+  const level = () => { let s = 0; for (let i = 0; i < 20; i++) for (const v of e.process(128)) s += v * v; return s; };
+  level();
+  const before = level();
+  for (const t of p.tracks.filter((t) => t.kind !== 'master')) e.track(t.id, p.revision, -40, 0);
+  level();
+  assert.ok(level() < before / 100, 'every track pulled down 40 dB is far quieter');
+  e.track('kick', p.revision + 1, -40, 0); // a stale revision is ignored, not an error
+  // panic: silence now
+  e.play(false);
+  e.panic();
+  e.process(128);
+  assert.ok(level() < 1e-6, 'silent after panic');
+  e.free();
+  // stems and a dry master
+  const s = await engine();
+  s.load(project);
+  const span = { from: 960 * 4 * 16, to: 960 * 4 * 18, tail: 0, oversample: 1 };
+  const full = rms(s.renderWith(span));
+  const kick = rms(s.renderWith({ ...span, tracks: ['kick'] }));
+  const dry = s.renderWith({ ...span, dry_master: true });
+  assert.ok(kick > 0 && kick < full, `a stem is part of the mix: ${kick} < ${full}`);
+  assert.notDeepEqual(Array.from(dry.slice(0, 2000)), Array.from(s.renderWith(span).slice(0, 2000)), 'the master chain changes the sound');
+  s.free();
+  const none = await engine();
+  assert.throws(() => none.renderWith({}), /load a project first/);
+  none.free();
+});

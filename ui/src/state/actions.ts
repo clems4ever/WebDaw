@@ -4,11 +4,10 @@ import { createElement as h, Fragment } from 'react';
 import type { Comment, CommentTarget, HistoryEntry, Note, Project, Tab, Track } from '../lib/types';
 import { PPQ, beats, meter, pitchName, posText, songEnd, trackKind } from '../lib/util';
 import { askText, confirm, errMsg, toast } from '../lib/ui';
-import { pushMeters } from '../lib/meters';
 import { binary, client, ok } from '../api/client';
-import { bumpRedraw, emitProbe, emitReconnect, get, live, nkey, set } from './store';
+import { bumpRedraw, emitReconnect, get, live, nkey, set } from './store';
 import { midiRecording, startMidiRecord, stopMidiRecord } from './midi';
-import { startLocal, stopLocal } from './local';
+import { engineNote, enginePanic, engineTransport, exportWav, followTransport, heardTick, offerToRender, relayedNote, renderJob, setSession, startEngine, stopEngine } from './engine';
 
 // ---------------------------------------------------------------- lookups
 export const project = () => get().project;
@@ -103,24 +102,32 @@ export function connect() {
   live.ws = ws;
   ws.onopen = () => {
     set({ connected: true });
-    if (live.audio) ws.send(JSON.stringify({ type: 'audio', on: true }));
     emitReconnect();
     fetchProject().then(fetchComments);
   };
   ws.onclose = () => { if (live.ws !== ws) return; set({ connected: false }); wsRetry = window.setTimeout(connect, 1500); };
   ws.onmessage = (e) => {
-    if (e.data instanceof ArrayBuffer) { if (live.audio) live.audio.node.port.postMessage(new Float32Array(e.data), [e.data]); return; }
+    if (typeof e.data !== 'string') return;
     const ev = JSON.parse(e.data);
-    if (ev.type === 'transport') {
+    if (ev.type === 'hello') {
+      // this browser's session; it offers to render for agents when it has the engine
+      setSession(ev.session);
+      void offerToRender((m) => (live.ws === ws ? (ws.send(JSON.stringify(m)), true) : false));
+    } else if (ev.type === 'transport') {
+      // the shared transport moved (here, elsewhere, or an agent): the engine here plays along
       const was = get().playing;
       live.transport = { tick: ev.tick, at: performance.now() };
-      pushMeters(ev.meters || {});
       const loop = ev.loop || null, cur = get().loop;
       if (was !== ev.playing || JSON.stringify(loop) !== JSON.stringify(cur)) set((s) => ({ playing: ev.playing, loop, view: was !== ev.playing ? { ...s.view, free: false } : s.view }));
+      followTransport(ev.playing, ev.tick, loop);
       if (was && !ev.playing && rec.on && rec.frames) stopRecord();
       if (was && !ev.playing && midiRecording()) stopMidiRecord();
-    } else if (ev.type === 'probe') {
-      emitProbe(ev);
+    } else if (ev.type === 'note') {
+      relayedNote(ev);
+    } else if (ev.type === 'panic') {
+      enginePanic();
+    } else if (ev.type === 'render_job') {
+      void renderJob(ev);
     } else if (ev.type === 'project' || ev.type === 'resync') {
       const hh = ev.history as HistoryEntry | undefined;
       // someone else's edit (another contributor, or an agent) is announced; your own is not
@@ -166,21 +173,21 @@ export function audioOn() {
   return audioStarting;
 }
 async function startAudio() {
+    let ctx: AudioContext | null = null;
     try {
       const p = get().project; if (!p) return;
-      const ctx = new AudioContext({ sampleRate: p.sample_rate, latencyHint: 'interactive' });
-      await ctx.audioWorklet.addModule(new URL('/worklet.js', location.origin).href);
-      const node = new AudioWorkletNode(ctx, 'stream-player', { numberOfInputs: 0, outputChannelCount: [2] });
-      // the listening volume sits between the stream and the speakers
+      ctx = new AudioContext({ sampleRate: p.sample_rate, latencyHint: 'interactive' });
+      // the listening volume sits between the engine and the speakers
       const gain = ctx.createGain();
       gain.gain.value = monitorGain();
-      node.connect(gain).connect(ctx.destination);
+      gain.connect(ctx.destination);
+      // the song is played here, by the engine in this browser (the server makes no sound)
+      const node = await startEngine(ctx, gain);
+      if (!node) { ctx.close(); toast('This server does not provide the audio engine (/engine/daw.wasm), so nothing can play here.', 'err', 9000); return; }
       if (ctx.state === 'suspended') await ctx.resume().catch(() => {});
       live.audio = { ctx, node, gain };
-      wsSend({ type: 'audio', on: true });
       set({ audioOn: true });
-      if (get().midiStatus === 'on') void startLocal(); // a keyboard is there: play it here
-    } catch (e) { toast('Could not start audio: ' + errMsg(e), 'err'); }
+    } catch (e) { ctx?.close(); toast('Could not start audio: ' + errMsg(e), 'err'); }
 }
 /** Gain for the listening volume: a squared curve, so the slider feels even to the ear (100 = unity). */
 export function monitorGain() {
@@ -208,50 +215,63 @@ export function toggleMonitorMute() {
 }
 export function audioOff() {
   if (!live.audio) return;
-  stopLocal();
-  wsSend({ type: 'audio', on: false });
+  stopEngine();
   live.audio.ctx.close(); live.audio = null;
   set({ audioOn: false });
 }
+/** Play a note now, here, and in the other listeners' browsers (the server relays it). */
+export function liveNote(trackId: string, pitch: number, velocity: number, on: boolean) {
+  engineNote(trackId, pitch, velocity, on);
+  wsSend({ type: 'note', track: trackId, pitch, velocity, on });
+}
 export function audition(trackId: string, pitch: number, velocity = 100, ms = 280) {
-  if (!live.ws || live.ws.readyState !== 1) return;
-  audioOn();
-  wsSend({ type: 'note', track: trackId, pitch, velocity, on: true });
-  setTimeout(() => wsSend({ type: 'note', track: trackId, pitch, on: false }), ms);
+  audioOn().then(() => {
+    liveNote(trackId, pitch, velocity, true);
+    setTimeout(() => liveNote(trackId, pitch, 0, false), ms);
+  });
 }
 
 // --------------------------------------------------------------- transport
+/** The position being heard: from the engine here when it plays, else the shared transport's. */
 export function nowTick() {
+  const heard = heardTick();
+  if (heard !== null) return heard;
   const t = live.transport, s = get(), p = s.project;
   if (!s.playing || !p) return t.tick;
-  // the server renders ~40 ms ahead and the browser buffers ~90 ms more
-  const lag = live.audio ? 0.13 + (live.audio.ctx.outputLatency || 0) : 0.04;
-  let tick = t.tick + ((performance.now() - t.at) / 1000 - lag) * p.tempo / 60 * PPQ;
+  let tick = t.tick + (performance.now() - t.at) / 1000 * p.tempo / 60 * PPQ;
   const loop = s.loop;
   if (loop && tick >= loop[1]) tick = loop[0] + ((tick - loop[0]) % (loop[1] - loop[0]));
   return Math.max(0, tick);
 }
+// Transport actions move the engine here at once, and the shared transport on the server, which
+// tells every listener (this one included: its echo is within the engine's slack, so not heard).
 export async function play() {
   await audioOn();
   // at the end of the song (and not looping) the server would stop again at once: start from the top
   const p = get().project;
   if (p && !get().loop && nowTick() >= songEnd(p)) await seek(0);
+  engineTransport({ play: true });
   await transportCall({ action: 'play' }).catch((e) => toast(errMsg(e), 'err'));
 }
-export async function stop() { await transportCall({ action: 'stop' }).catch((e) => toast(errMsg(e), 'err')); }
+export async function stop() {
+  // stopping when already stopped goes back to the start, as the server does
+  engineTransport(get().playing ? { play: false } : { play: false, seek: 0 });
+  await transportCall({ action: 'stop' }).catch((e) => toast(errMsg(e), 'err'));
+}
 export const togglePlay = () => (get().playing ? stop() : play());
 export async function seek(tick: number) {
   live.transport = { tick, at: performance.now() };
-  if (live.audio) live.audio.node.port.postMessage('flush');
+  engineTransport({ seek: tick });
   set((s) => ({ redraw: s.redraw + 1 }));
   await transportCall({ action: 'seek', position: tick / PPQ }).catch(() => {});
 }
 export async function toggleLoop() {
   try {
-    if (get().loop) { await transportCall({ action: 'loop' }); set({ loop: null }); return; }
+    if (get().loop) { engineTransport({ loop: null }); await transportCall({ action: 'loop' }); set({ loop: null }); return; }
     const [, c] = findClip(get().sel.clip);
     const p = get().project!;
     const from = c ? c.start : 0, to = c ? c.start + c.length : songEnd(p);
+    engineTransport({ loop: [from, to] });
     await transportCall({ action: 'loop', from: from / PPQ, to: to / PPQ });
     set({ loop: [from, to] });
   } catch (e) { toast(errMsg(e), 'err'); }
@@ -259,6 +279,7 @@ export async function toggleLoop() {
 /** Loop a span (ticks); the playhead jumps into it if it is outside. Shared by every ruler. */
 export async function setLoop(a: number, b: number) {
   try {
+    engineTransport({ loop: [a, b] });
     await transportCall({ action: 'loop', from: a / PPQ, to: b / PPQ });
     set({ loop: [a, b] });
     const now = nowTick(); if (now < a || now >= b) await seek(a);
@@ -266,7 +287,7 @@ export async function setLoop(a: number, b: number) {
 }
 export async function clearLoop() {
   if (!get().loop) return;
-  try { await transportCall({ action: 'loop' }); set({ loop: null }); } catch (e) { toast(errMsg(e), 'err'); }
+  try { engineTransport({ loop: null }); await transportCall({ action: 'loop' }); set({ loop: null }); } catch (e) { toast(errMsg(e), 'err'); }
 }
 /** Snap a tick to the arrangement's grid: a beat when beats are wide enough on screen, else a bar. */
 /** Snap to the bar or beat in view; `fine` snaps to 1/16, and 'free' to 5 ticks (about 1/200 of a beat). */
@@ -427,11 +448,8 @@ export function peaksFor(path: string) {
 }
 
 // -------------------------------------------------------- render, import
-export async function doRender() {
-  const close = toast('Rendering…', '', 0);
-  try { await ok(client.POST('/api/projects/{pid}/render', { ...inProject(), body: {} })); } catch (e) { toast(errMsg(e), 'err'); }
-  close();
-}
+/** Export the song as a WAV file, rendered here by the engine in this browser. */
+export const doRender = () => exportWav();
 export function importAudio() {
   const t = track(get().sel.track);
   if (!t || t.kind !== 'audio') { toast('Select an audio track first (add one with “+ Audio”).'); return; }
@@ -463,6 +481,7 @@ export async function startRecord() {
     await audioOn(); if (!live.audio) return;
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
     const ctx = live.audio.ctx; const src = ctx.createMediaStreamSource(stream);
+    await ctx.audioWorklet.addModule(new URL('/worklet.js', location.origin).href);
     const node = new AudioWorkletNode(ctx, 'recorder', { numberOfInputs: 1, numberOfOutputs: 0 });
     Object.assign(rec, { on: true, chunks: [], frames: 0, stream, src, startTick: null, track: t.id });
     node.port.onmessage = (e) => {

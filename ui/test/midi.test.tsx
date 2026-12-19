@@ -4,7 +4,8 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { MidiButton, MidiPanel } from '../src/components/Midi';
 import { get, live, runFrame, set } from '../src/state/store';
-import { nowTick, toggleRecord } from '../src/state/actions';
+import { audioOn, nowTick, toggleRecord } from '../src/state/actions';
+import { toEngine } from './devices-helpers';
 import { _midi, initMidi, setQuantize } from '../src/state/midi';
 import { loadSong, renderUI, until } from './render';
 import { server } from './server';
@@ -122,11 +123,18 @@ describe('playing', () => {
     expect(notes().at(-1)).toEqual({ type: 'note', track: 'bass', pitch: 60, velocity: 100, on: true });
     set({ sel: { track: 'keys', clip: null } });
     mpk.send(0x80, 60, 0);
-    expect(notes().at(-1)).toEqual({ type: 'note', track: 'bass', pitch: 60, on: false });
+    expect(notes().at(-1)).toEqual({ type: 'note', track: 'bass', pitch: 60, velocity: 0, on: false });
     // a note-on with velocity 0 is a release; pads on channel 10 play too
     mpk.send(0x99, 36, 90); mpk.send(0x99, 36, 0);
     expect(notes().slice(-2).map((n) => [n.track, n.pitch, n.on])).toEqual([['keys', 36, true], ['keys', 36, false]]);
     expect(get().midiSeen.mpk).toBeGreaterThan(0); // its light
+  });
+
+  test('notes are played by the engine here at once; the server only relays them to other listeners', async () => {
+    await audioOn();
+    mpk.send(0x90, 67, 110); mpk.send(0x80, 67, 0);
+    expect(toEngine('note').map((n) => [n.track, n.pitch, n.on])).toEqual([['bass', 67, true], ['bass', 67, false]]);
+    expect(notes().slice(-2).map((n) => [n.pitch, n.on])).toEqual([[67, true], [67, false]]);
   });
 
   test('the sustain pedal holds releases until it comes up', async () => {

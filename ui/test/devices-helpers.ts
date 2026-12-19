@@ -2,9 +2,15 @@
 import { runFrame, set } from '../src/state/store';
 import { drag, frames, mouse, pointer, rect, tick, until, wheel } from './render';
 import { server } from './server';
+import { FakeWorkletNode } from './setup';
 
 export const setCommands = () => server.commands.filter((c) => c.cmd === 'set_device');
-export const paramMsgs = () => server.sentOfType('param');
+/** The engine's worklet node (the player in this browser), once audio is on. */
+export const engineNode = () => FakeWorkletNode.all.filter((n) => n.name === 'daw-engine').at(-1);
+/** What the app posted to the engine, by type ('param', 'note', 'track', 'probes'…). */
+export const toEngine = (type: string) => ((engineNode()?.port.posted ?? []) as any[]).filter((m) => m?.type === type);
+/** Knob previews: heard at once by the engine here (one message per parameter). */
+export const paramMsgs = () => toEngine('param');
 export const settle = async () => { await tick(30); await frames(2); };
 
 /** Where a display can be grabbed: hover a fine grid with the mouse and keep the spots where

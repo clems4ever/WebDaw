@@ -1,40 +1,74 @@
-//! Shared server state and the live playback thread.
+//! Shared server state for one open project: the song, who is connected, the shared transport,
+//! and renders handed to a browser.
+//!
+//! The server makes no sound. Every listener's browser plays the song with its own engine; the
+//! server keeps the transport they share (playing or not, where, the loop) and tells them all
+//! when it moves, so they stay in step. When an agent wants to hear the song, an open editor of
+//! the project renders it and sends the result back (`render_in_browser`).
 
-use crate::engine::Engine;
+use crate::dsp::Frame;
 use crate::model::Project;
+use crate::render::{RenderOpts, Rendered};
 use crate::store::{ApplyError, Store};
+use crate::time::PPQ;
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 
-pub enum Ctl {
+/// The transport every listener follows: whether the song plays, from which tick since when,
+/// and the loop. The position is worked out from the clock, as each browser's engine does.
+#[derive(Clone, Debug, Serialize)]
+pub struct Transport {
+    pub playing: bool,
+    /// The position at `since` (the current one while stopped).
+    pub tick: f64,
+    pub loop_range: Option<(i64, i64)>,
+    #[serde(skip)]
+    pub since: Instant,
+    /// Bumped by every change, so a scheduled stop at the end of the song can tell it is stale.
+    #[serde(skip)]
+    pub generation: u64,
+}
+
+impl Default for Transport {
+    fn default() -> Self {
+        Transport { playing: false, tick: 0.0, loop_range: None, since: Instant::now(), generation: 0 }
+    }
+}
+
+impl Transport {
+    /// Where the playhead is now, for a project at `tempo` that ends at `end`: it wraps round
+    /// the loop, and without one it stops at the end of the song.
+    pub fn at(&self, tempo: f64, end: f64) -> (bool, f64) {
+        if !self.playing {
+            return (false, self.tick);
+        }
+        let t = self.tick + self.since.elapsed().as_secs_f64() * tempo / 60.0 * PPQ as f64;
+        match self.loop_range {
+            Some((a, b)) if b > a && t >= b as f64 => (true, a as f64 + (t - a as f64) % (b - a) as f64),
+            None if t >= end => (false, end),
+            _ => (true, t),
+        }
+    }
+}
+
+/// A change to the shared transport.
+#[derive(Clone, Debug)]
+pub enum Move {
     Play,
+    /// Stop; when already stopped, back to the start.
     Stop,
     Seek(f64),
     Loop(Option<(i64, i64)>),
-    Note { track: String, pitch: u8, vel: u8, on: bool },
-    Panic,
-    /// Devices to watch for the UI: (device id, with spectra).
-    Probe(Vec<(String, bool)>),
-    /// Set a parameter on the running graph only (heard while a control is dragged).
-    Param { device: String, name: String, value: f64 },
-    /// Preview a track's fader and pan offsets (dB, pan) against a project revision.
-    Track { track: String, revision: u64, volume_db: f64, pan: f64 },
-    /// The project is being closed: the playback thread ends.
-    Shutdown,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
-pub struct Transport {
-    pub playing: bool,
-    pub tick: f64,
-    pub loop_range: Option<(i64, i64)>,
-}
+type JobResult = Result<(Vec<Frame>, u32), String>;
 
 /// One open project: its song, its live playback, and the clients connected to it.
 pub struct App {
@@ -46,16 +80,14 @@ pub struct App {
     pub dir: PathBuf,
     /// JSON events for every connected client.
     pub events: broadcast::Sender<String>,
-    /// Interleaved stereo f32 PCM chunks at the project sample rate.
-    pub audio: broadcast::Sender<Arc<Vec<u8>>>,
-    ctl: Mutex<mpsc::Sender<Ctl>>,
     pub transport: Mutex<Transport>,
-    /// Clients currently receiving audio.
-    pub listeners: AtomicUsize,
-    /// WebSocket session that last chose the watched devices (0 = none).
-    pub probe_owner: std::sync::atomic::AtomicU64,
     /// WebSocket clients connected now (the project is not closed while there are any).
     pub clients: AtomicUsize,
+    /// Connected editors that can render (their socket sessions, the latest last).
+    pub renderers: Mutex<Vec<u64>>,
+    /// Renders handed to a browser, waiting for its result.
+    jobs: Mutex<HashMap<String, mpsc::Sender<JobResult>>>,
+    next_job: AtomicU64,
     /// Where comments are posted (see `web::post_comment`). None until one is configured.
     pub webhook: Mutex<Option<String>>,
     /// The latest comments sent from this project, kept so they can be listed and reacted to.
@@ -92,8 +124,6 @@ impl App {
     /// handed to webhook receivers); the project's webhook is read from its `.webhook` file.
     pub fn new(id: &str, store: Store, public_url: &str) -> Arc<App> {
         let (events, _) = broadcast::channel(512);
-        let (audio, _) = broadcast::channel(256);
-        let (tx, rx) = mpsc::channel();
         let dir = store.dir.clone();
         let comments = load_comments(&dir);
         // a file that no longer holds an address is ignored: the UI can set a new one
@@ -104,18 +134,15 @@ impl App {
             store: Mutex::new(store),
             dir,
             events,
-            audio,
-            ctl: Mutex::new(tx),
             transport: Mutex::new(Transport::default()),
-            listeners: AtomicUsize::new(0),
-            probe_owner: std::sync::atomic::AtomicU64::new(0),
             clients: AtomicUsize::new(0),
+            renderers: Mutex::new(vec![]),
+            jobs: Mutex::new(HashMap::new()),
+            next_job: AtomicU64::new(1),
             webhook: Mutex::new(webhook),
             comments: Mutex::new(comments),
             hooks_url: format!("{}/hooks/projects/{id}/comments", public_url.trim_end_matches('/')),
         });
-        let a = app.clone();
-        std::thread::Builder::new().name("playback".into()).spawn(move || playback(a, rx)).expect("spawn playback thread");
         app
     }
 
@@ -123,8 +150,108 @@ impl App {
         self.store.lock().unwrap().project.clone()
     }
 
-    pub fn send(&self, c: Ctl) {
-        let _ = self.ctl.lock().unwrap().send(c);
+    /// The song's tempo and where it ends (in ticks), which the transport needs.
+    fn timing(&self) -> (f64, f64) {
+        let p = self.project();
+        (p.tempo, p.length.max(p.content_end()) as f64)
+    }
+
+    /// The transport as it is now (position worked out from the clock).
+    pub fn transport_now(&self) -> Transport {
+        let (tempo, end) = self.timing();
+        let mut t = self.transport.lock().unwrap().clone();
+        let (playing, tick) = t.at(tempo, end);
+        t.playing = playing;
+        t.tick = tick;
+        t
+    }
+
+    /// Move the shared transport and tell every listener.
+    pub fn move_transport(self: &Arc<Self>, m: Move) {
+        let (tempo, end) = self.timing();
+        let state = {
+            let mut t = self.transport.lock().unwrap();
+            let (playing, tick) = t.at(tempo, end);
+            t.tick = tick;
+            t.playing = playing;
+            match m {
+                Move::Play => {
+                    // at the end of the song (and not looping) it would stop at once: from the top
+                    if t.loop_range.is_none() && t.tick >= end {
+                        t.tick = 0.0;
+                    }
+                    t.playing = true;
+                }
+                Move::Stop if !t.playing => t.tick = 0.0,
+                Move::Stop => t.playing = false,
+                Move::Seek(x) => t.tick = x.max(0.0),
+                Move::Loop(r) => t.loop_range = r.filter(|(a, b)| b > a),
+            }
+            t.since = Instant::now();
+            t.generation += 1;
+            t.clone()
+        };
+        self.emit_transport(&state);
+        // without a loop, the song stops at its end for everyone at once
+        if state.playing && state.loop_range.is_none() {
+            let left = (end - state.tick).max(0.0) / (tempo / 60.0 * PPQ as f64);
+            let (app, generation) = (self.clone(), state.generation);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs_f64(left + 0.05));
+                let stopped = {
+                    let mut t = app.transport.lock().unwrap();
+                    if t.generation != generation || !t.playing {
+                        return;
+                    }
+                    let (tempo, end) = app.timing();
+                    let (playing, tick) = t.at(tempo, end);
+                    if playing {
+                        return; // the song grew meanwhile; the next change schedules again
+                    }
+                    t.playing = false;
+                    t.tick = tick;
+                    t.since = Instant::now();
+                    t.generation += 1;
+                    t.clone()
+                };
+                app.emit_transport(&stopped);
+            });
+        }
+    }
+
+    fn emit_transport(&self, t: &Transport) {
+        self.emit(json!({"type": "transport", "playing": t.playing, "tick": t.tick, "loop": t.loop_range}));
+    }
+
+    /// Render in a browser: the latest connected editor of this project renders `opts` with its
+    /// engine and sends the result back (see `finish_job`). The server itself makes no sound.
+    pub fn render_in_browser(&self, opts: &RenderOpts) -> Result<Rendered, String> {
+        let session = self.renderers.lock().unwrap().last().copied().ok_or_else(|| {
+            "nothing can render: audio is made in the browser, and no one has this project open in Web DAW right now. Open it (any contributor's open editor renders for agents), then try again".to_string()
+        })?;
+        let id = format!("r{}", self.next_job.fetch_add(1, Ordering::Relaxed));
+        let (tx, rx) = mpsc::channel();
+        self.jobs.lock().unwrap().insert(id.clone(), tx);
+        self.emit(json!({
+            "type": "render_job", "id": id, "session": session,
+            "from": opts.from, "to": opts.to, "tail": opts.tail, "oversample": opts.oversample,
+            "sample_rate": opts.sample_rate, "tracks": opts.tracks, "dry_master": opts.dry_master,
+        }));
+        let result = rx.recv_timeout(Duration::from_secs(300));
+        self.jobs.lock().unwrap().remove(&id);
+        match result {
+            Ok(Ok((frames, sample_rate))) => Ok(Rendered { frames, sample_rate }),
+            Ok(Err(e)) => Err(format!("the browser could not render: {e}")),
+            Err(_) => Err("the browser asked to render did not answer in time (it may have been closed)".into()),
+        }
+    }
+
+    /// A browser's answer to a render job. False if there is no such job (finished, or unknown).
+    pub fn finish_job(&self, id: &str, result: JobResult) -> bool {
+        match self.jobs.lock().unwrap().remove(id) {
+            Some(tx) => tx.send(result).is_ok(),
+            None => false,
+        }
     }
 
     /// Change the webhook address and remember it in the project's `.webhook` file ("" clears it).
@@ -205,167 +332,4 @@ impl App {
         self.emit(json!({"type": "project", "revision": r["revision"], "history": item, "can_undo": cu, "can_redo": cr}));
         Ok(r)
     }
-}
-
-const CHUNK: usize = 480; // 10 ms at 48 kHz
-
-/// Renders audio slightly ahead of real time and broadcasts it to listening clients.
-fn playback(app: Arc<App>, rx: mpsc::Receiver<Ctl>) {
-    let mut project = app.project();
-    let mut sr = project.sample_rate as f64;
-    let mut engine = Engine::new(sr, app.dir.clone());
-    engine.sync(project.clone());
-    let mut buf = vec![[0.0f64; 2]; CHUNK];
-    let mut clock = Instant::now();
-    let mut produced: u64 = 0;
-    let mut last_state = Instant::now();
-    let mut idle = true;
-    let mut peaks: std::collections::HashMap<String, [f64; 2]> = std::collections::HashMap::new();
-    let mut was_playing = false;
-    // keep rendering briefly after the last listener leaves or playback stops so tails finish
-    let mut quiet_since = Instant::now();
-    let mut last_probe = Instant::now();
-
-    loop {
-        // control messages
-        loop {
-            match rx.try_recv() {
-                Ok(Ctl::Play) => engine.set_playing(true),
-                Ok(Ctl::Stop) => {
-                    if !engine.playing {
-                        engine.seek(0.0);
-                    }
-                    engine.set_playing(false);
-                }
-                Ok(Ctl::Seek(t)) => engine.seek(t.max(0.0)),
-                Ok(Ctl::Loop(r)) => engine.loop_range = r,
-                Ok(Ctl::Note { track, pitch, vel, on }) => {
-                    engine.live_note(&track, pitch, vel, on);
-                    quiet_since = Instant::now();
-                }
-                Ok(Ctl::Panic) => engine.panic(),
-                Ok(Ctl::Probe(list)) => engine.set_probes(list),
-                Ok(Ctl::Param { device, name, value }) => {
-                    engine.live_param(&device, &name, value);
-                    quiet_since = Instant::now();
-                }
-                Ok(Ctl::Track { track, revision, volume_db, pan }) => {
-                    engine.live_track(&track, revision, volume_db, pan);
-                    quiet_since = Instant::now();
-                }
-                Ok(Ctl::Shutdown) | Err(mpsc::TryRecvError::Disconnected) => return,
-                Err(mpsc::TryRecvError::Empty) => break,
-            }
-        }
-        // pick up project changes
-        let current = app.project();
-        if !Arc::ptr_eq(&current, &project) {
-            project = current;
-            if (project.sample_rate as f64 - sr).abs() > 0.5 {
-                sr = project.sample_rate as f64;
-                let (pos_tick, playing, lp) = (engine.position_ticks(), engine.playing, engine.loop_range);
-                engine = Engine::new(sr, app.dir.clone());
-                engine.sync(project.clone());
-                engine.seek(pos_tick);
-                engine.loop_range = lp;
-                engine.set_playing(playing);
-            } else {
-                engine.sync(project.clone());
-            }
-        }
-        // stop at the end of the song when not looping
-        if engine.playing && engine.loop_range.is_none() {
-            let end = project.length.max(project.content_end()) as f64;
-            if engine.position_ticks() >= end {
-                engine.set_playing(false);
-            }
-        }
-        if engine.playing || was_playing != engine.playing {
-            quiet_since = Instant::now();
-        }
-        was_playing = engine.playing;
-
-        let listeners = app.listeners.load(Ordering::Relaxed);
-        let active = listeners > 0 && (engine.playing || quiet_since.elapsed() < Duration::from_secs(12));
-        if !active {
-            if !idle {
-                idle = true;
-            }
-            publish_state(&app, &engine, &mut peaks, &mut last_state, true);
-            // with no listeners the transport still advances silently so agents can drive it
-            if engine.playing && listeners == 0 {
-                engine.process(&mut buf);
-                publish_probes(&app, &mut engine, &mut last_probe);
-                std::thread::sleep(Duration::from_secs_f64(CHUNK as f64 / sr));
-            } else {
-                std::thread::sleep(Duration::from_millis(15));
-            }
-            continue;
-        }
-        if idle {
-            idle = false;
-            clock = Instant::now();
-            produced = 0;
-        }
-        // stay about 40 ms ahead of the wall clock; the browser adds its own jitter buffer
-        let target = ((clock.elapsed().as_secs_f64() + 0.04) * sr) as u64;
-        if produced >= target {
-            std::thread::sleep(Duration::from_millis(2));
-            continue;
-        }
-        if target - produced > (sr as u64) / 2 {
-            // fell badly behind (machine suspended, long sync): resynchronise instead of bursting
-            clock = Instant::now();
-            produced = 0;
-        }
-        engine.process(&mut buf);
-        produced += CHUNK as u64;
-        for (id, pk) in engine.meters() {
-            let e = peaks.entry(id).or_insert([0.0; 2]);
-            e[0] = e[0].max(pk[0]);
-            e[1] = e[1].max(pk[1]);
-        }
-        let mut bytes = Vec::with_capacity(CHUNK * 8);
-        for f in buf.iter() {
-            bytes.extend_from_slice(&(f[0] as f32).to_le_bytes());
-            bytes.extend_from_slice(&(f[1] as f32).to_le_bytes());
-        }
-        let _ = app.audio.send(Arc::new(bytes));
-        publish_state(&app, &engine, &mut peaks, &mut last_state, false);
-        publish_probes(&app, &mut engine, &mut last_probe);
-    }
-}
-
-/// Send what the watched devices measured, about 25 times a second.
-fn publish_probes(app: &Arc<App>, engine: &mut Engine, last: &mut Instant) {
-    if last.elapsed() < Duration::from_millis(40) {
-        return;
-    }
-    *last = Instant::now();
-    let frames = engine.probe_frames();
-    if !frames.is_empty() {
-        app.emit(json!({"type": "probe", "devices": frames}));
-    }
-}
-
-fn publish_state(app: &Arc<App>, engine: &Engine, peaks: &mut std::collections::HashMap<String, [f64; 2]>, last: &mut Instant, idle: bool) {
-    let interval = if idle { Duration::from_millis(250) } else { Duration::from_millis(50) };
-    if last.elapsed() < interval {
-        return;
-    }
-    *last = Instant::now();
-    let tick = engine.position_ticks();
-    let changed = {
-        let mut t = app.transport.lock().unwrap();
-        let changed = t.playing != engine.playing || (t.tick - tick).abs() > 0.5 || t.loop_range != engine.loop_range;
-        t.playing = engine.playing;
-        t.tick = tick;
-        t.loop_range = engine.loop_range;
-        changed
-    };
-    if idle && !changed && peaks.is_empty() {
-        return;
-    }
-    let meters: serde_json::Map<String, Value> = peaks.drain().map(|(k, v)| (k, json!([(v[0] * 1000.0).round() / 1000.0, (v[1] * 1000.0).round() / 1000.0]))).collect();
-    app.emit(json!({"type": "transport", "playing": engine.playing, "tick": tick, "loop": engine.loop_range, "meters": meters, "sr": engine.sr}));
 }

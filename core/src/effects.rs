@@ -429,6 +429,7 @@ impl Effect for Reverb {
                 ap.line.clear();
             }
         }
+        self.damp.iter_mut().chain(self.hp.iter_mut()).for_each(|f| f.z = 0.0);
     }
 }
 
@@ -520,6 +521,7 @@ impl Effect for Delay {
     fn reset(&mut self) {
         self.lines[0].clear();
         self.lines[1].clear();
+        self.lp.iter_mut().chain(self.hp.iter_mut()).for_each(|f| f.z = 0.0);
     }
 }
 
@@ -630,6 +632,11 @@ impl Saturator {
 }
 
 impl Effect for Saturator {
+    fn reset(&mut self) {
+        self.outer.iter_mut().chain(self.inner.iter_mut()).for_each(|h| h.clear());
+        self.dry.iter_mut().for_each(|d| d.clear());
+    }
+
     fn set_param(&mut self, name: &str, v: f64) {
         match name {
             "drive" => self.drive = v,
@@ -710,6 +717,16 @@ impl Limiter {
 }
 
 impl Effect for Limiter {
+    fn reset(&mut self) {
+        self.delay.iter_mut().for_each(|d| d.clear());
+        self.env = 1.0;
+        self.window.clear();
+        self.avg_buf.iter_mut().for_each(|x| *x = 1.0);
+        self.avg_pos = 0;
+        self.avg_sum = self.look as f64;
+        self.reduction_db = 0.0;
+    }
+
     fn set_param(&mut self, name: &str, v: f64) {
         match name {
             "gain" => self.gain = v,
@@ -850,6 +867,10 @@ impl Width {
 }
 
 impl Effect for Width {
+    fn reset(&mut self) {
+        self.lp.z = 0.0;
+    }
+
     fn set_param(&mut self, name: &str, v: f64) {
         match name {
             "width" => self.width = v,
@@ -881,6 +902,10 @@ pub struct GainFx {
 }
 
 impl Effect for GainFx {
+    fn reset(&mut self) {
+        self.cur = self.gain;
+    }
+
     fn set_param(&mut self, name: &str, v: f64) {
         if name == "gain" {
             self.gain = db_to_gain(v);

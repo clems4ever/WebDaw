@@ -528,6 +528,51 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{pid}/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pid: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * A file of the project (an audio clip, a sample), for the engine in the browser.
+         * @description The server makes no sound; each listener's browser plays the song, and fetches the files the project refers to from here.
+         */
+        get: operations["getProjectFile"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{pid}/render-jobs/{job}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pid: components["parameters"]["ProjectId"];
+                job: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * A browser's answer to a render it was asked for (a WAV file, or {"error"} as JSON).
+         * @description Agents' renders are made by the engine in an open editor of the project, which the server hands them to over the WebSocket (`render_job` events) and which sends the result here.
+         */
+        post: operations["finishRenderJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{pid}/upload": {
         parameters: {
             query?: never;
@@ -1880,6 +1925,61 @@ export interface operations {
                 };
             };
             401: components["responses"]["Error"];
+        };
+    };
+    getProjectFile: {
+        parameters: {
+            query: {
+                /** @description Path in the project folder, e.g. audio/take.wav */
+                path: string;
+            };
+            header?: never;
+            path: {
+                pid: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The file */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+        };
+    };
+    finishRenderJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pid: components["parameters"]["ProjectId"];
+                job: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "audio/wav": string;
+            };
+        };
+        responses: {
+            /** @description Taken */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
         };
     };
     uploadAudio: {

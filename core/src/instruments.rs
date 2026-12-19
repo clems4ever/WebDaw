@@ -392,7 +392,11 @@ impl Instrument for Synth {
             v.gate = false;
             v.amp = Adsr::default();
             v.fenv = Adsr::default();
+            v.amp_prev = 0.0;
+            v.filt.iter_mut().flatten().for_each(|f| f.reset());
         }
+        // the decimators still hold the last oversampled block: silence means silence at once
+        self.dec.iter_mut().for_each(|h| h.clear());
     }
 
     fn process(&mut self, out: &mut [Frame]) {

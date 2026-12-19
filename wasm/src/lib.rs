@@ -28,12 +28,14 @@ pub struct Session {
     out: Vec<f32>,
     /// The last message for JavaScript (an error, or a JSON reply).
     text: String,
+    /// The loudest sample per track since meters were last read (the engine reports per block).
+    peaks: std::collections::BTreeMap<String, [f64; 2]>,
 }
 
 impl Session {
     pub fn new(sr: f64) -> Session {
         let files = Arc::new(Memory::new());
-        Session { sr, engine: Engine::with_files(sr, files.clone()), files, project: None, stale: false, frames: vec![], out: vec![], text: String::new() }
+        Session { sr, engine: Engine::with_files(sr, files.clone()), files, project: None, stale: false, frames: vec![], out: vec![], text: String::new(), peaks: Default::default() }
     }
 
     pub fn add_file(&mut self, path: &str, bytes: Vec<u8>) {
@@ -101,6 +103,11 @@ impl Session {
         self.frames.resize(n, [0.0; 2]);
         let mut frames = std::mem::take(&mut self.frames);
         self.engine().process(&mut frames);
+        for (id, pk) in self.engine.meters() {
+            let e = self.peaks.entry(id).or_insert([0.0; 2]);
+            e[0] = e[0].max(pk[0]);
+            e[1] = e[1].max(pk[1]);
+        }
         self.out.clear();
         self.out.extend(frames.iter().flat_map(|f| [f[0] as f32, f[1] as f32]));
         self.frames = frames;
@@ -109,8 +116,29 @@ impl Session {
 
     /// Render ticks [from, to) plus `tail` seconds, like the server's renderer.
     pub fn render(&mut self, from: i64, to: i64, tail: f64, oversample: usize) -> Result<&[f32], String> {
-        let p = self.project.clone().ok_or("load a project first")?;
         let opts = RenderOpts { from, to, tail, oversample, sample_rate: Some(self.sr as u32), tracks: vec![], dry_master: false };
+        self.render_opts(opts)
+    }
+
+    /// Render with every option, from JSON: {"from","to" (ticks; default the whole song),
+    /// "tail" (s, default 2), "oversample" (default as `daw render`), "tracks" (a stem),
+    /// "dry_master"}. At the session's rate.
+    pub fn render_json(&mut self, json: &str) -> Result<&[f32], String> {
+        let v: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("render options are not JSON: {e}"))?;
+        let p = self.project.clone().ok_or("load a project first")?;
+        let mut opts = RenderOpts::full(&p);
+        if let Some(x) = v["from"].as_f64() { opts.from = x as i64; }
+        if let Some(x) = v["to"].as_f64() { opts.to = x as i64; }
+        if let Some(x) = v["tail"].as_f64() { opts.tail = x.max(0.0); }
+        if let Some(x) = v["oversample"].as_u64() { opts.oversample = x as usize; }
+        if let Some(t) = v["tracks"].as_array() { opts.tracks = t.iter().filter_map(|x| x.as_str().map(String::from)).collect(); }
+        opts.dry_master = v["dry_master"].as_bool().unwrap_or(false);
+        opts.sample_rate = Some(self.sr as u32);
+        self.render_opts(opts)
+    }
+
+    fn render_opts(&mut self, opts: RenderOpts) -> Result<&[f32], String> {
+        let p = self.project.clone().ok_or("load a project first")?;
         let r = render_with(&p, self.files.clone(), &opts);
         self.out.clear();
         self.out.extend(r.frames.iter().flat_map(|f| [f[0] as f32, f[1] as f32]));
@@ -328,6 +356,85 @@ pub unsafe extern "C" fn daw_render(s: *mut Session, from: f64, to: f64, tail: f
             -1
         }
     }
+}
+
+/// Render with options given as JSON (see `Session::render_json`): frames, or -1 with the
+/// reason in `daw_text`; `daw_out` is their address.
+///
+/// # Safety
+/// As for `daw_add_file`.
+#[no_mangle]
+pub unsafe extern "C" fn daw_render_json(s: *mut Session, json: *const u8, len: usize) -> i64 {
+    let s = session(s);
+    let opts = text(json, len).to_string();
+    match s.render_json(&opts) {
+        Ok(out) => (out.len() / 2) as i64,
+        Err(e) => {
+            s.text = e;
+            -1
+        }
+    }
+}
+
+/// Put each track's loudest sample since the last call, as JSON {track: [left, right]}, in
+/// `daw_text`; returns its length.
+///
+/// # Safety
+/// `s` from `daw_new`.
+#[no_mangle]
+pub unsafe extern "C" fn daw_meters(s: *mut Session) -> usize {
+    let s = session(s);
+    let m: serde_json::Map<String, serde_json::Value> = std::mem::take(&mut s.peaks).into_iter().map(|(k, v)| (k, serde_json::json!([(v[0] * 1000.0).round() / 1000.0, (v[1] * 1000.0).round() / 1000.0]))).collect();
+    s.text = serde_json::Value::Object(m).to_string();
+    s.text.len()
+}
+
+/// Choose the devices whose measurements are wanted: JSON [{"id": "bass/eq", "fft": true}].
+///
+/// # Safety
+/// As for `daw_add_file`.
+#[no_mangle]
+pub unsafe extern "C" fn daw_set_probes(s: *mut Session, json: *const u8, len: usize) {
+    let list: Vec<(String, bool)> = serde_json::from_str::<serde_json::Value>(text(json, len))
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|d| Some((d.get("id")?.as_str()?.to_string(), d.get("fft").and_then(|x| x.as_bool()).unwrap_or(false))))
+        .take(32)
+        .collect();
+    session(s).engine().set_probes(list);
+}
+
+/// Put what the watched devices measured, as a JSON array, in `daw_text`; returns its length.
+///
+/// # Safety
+/// `s` from `daw_new`.
+#[no_mangle]
+pub unsafe extern "C" fn daw_probes(s: *mut Session) -> usize {
+    let s = session(s);
+    let frames = s.engine().probe_frames();
+    s.text = serde_json::Value::Array(frames).to_string();
+    s.text.len()
+}
+
+/// Preview a track's fader and pan while dragged: offsets on what `revision` sets.
+///
+/// # Safety
+/// `s` from `daw_new`; `track` readable for `track_len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn daw_track(s: *mut Session, track: *const u8, track_len: usize, revision: f64, volume_db: f64, pan: f64) {
+    let track = text(track, track_len).to_string();
+    session(s).engine().live_track(&track, revision as u64, volume_db, pan);
+}
+
+/// Silence every voice and tail at once.
+///
+/// # Safety
+/// `s` from `daw_new`.
+#[no_mangle]
+pub unsafe extern "C" fn daw_panic(s: *mut Session) {
+    session(s).engine().panic();
 }
 
 /// The address of the last block's or render's samples.
