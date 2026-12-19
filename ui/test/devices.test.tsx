@@ -88,6 +88,17 @@ describe('rack', () => {
     expect(document.querySelector('.ctx-menu')).toBeNull();
   });
 
+  test('the synth offers a piano, with knobs for velocity to brightness and key-tracked decay', async () => {
+    await mount('bass');
+    const card = cardOf('bass/synth');
+    expect(card.querySelector('.knob[data-param="vel_cutoff"]')).not.toBeNull();
+    expect(card.querySelector('.knob[data-param="key_decay"]')).not.toBeNull();
+    const preset = card.querySelector<HTMLSelectElement>('select[title="Load a preset"]')!;
+    expect([...preset.options].map((o) => o.value)).toContain('piano');
+    await userEvent.selectOptions(preset, 'piano'); await settle();
+    expect(server.lastCommand()).toEqual({ cmd: 'set_device', device: 'bass/synth', preset: 'piano' });
+  });
+
   test('presets and the compressor sidechain', async () => {
     await mount('drums');
     const comp = cardOf('drums/compressor');

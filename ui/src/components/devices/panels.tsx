@@ -550,11 +550,11 @@ export function SynthPanel({ card }: P) {
             <FilterView card={card} W={300} Hh={150} n={{ type: 'filter_type', cutoff: 'cutoff', res: 'resonance', slope: 'filter_slope', env: 'env_amount', lfo: 'lfo_cutoff' }} />
             <div className="vcol">
               <div className="hrow tight"><Seg card={card} name="filter_type" icons /><Seg card={card} name="filter_slope" labels={['12 dB', '24 dB']} /></div>
-              <Row className="wrap"><Knob card={card} name="cutoff" /><Knob card={card} name="resonance" /><Knob card={card} name="env_amount" label="envelope" color={DC.warn} /><Knob card={card} name="key_track" label="key track" /></Row>
+              <Row className="wrap"><Knob card={card} name="cutoff" /><Knob card={card} name="resonance" /><Knob card={card} name="env_amount" label="envelope" color={DC.warn} /><Knob card={card} name="key_track" label="key track" /><Knob card={card} name="vel_cutoff" label="velocity" /></Row>
             </div>
           </div>
         </Sec>
-        <Sec title="Amp envelope"><AdsrView card={card} n={['attack', 'decay', 'sustain', 'release']} W={210} Hh={106} col={DC.cyan} /></Sec>
+        <Sec title="Amp envelope"><div className="vcol"><AdsrView card={card} n={['attack', 'decay', 'sustain', 'release']} W={210} Hh={106} col={DC.cyan} /><Row><Knob card={card} name="key_decay" label="key → decay" /></Row></div></Sec>
         <Sec title="Filter envelope"><AdsrView card={card} n={['f_attack', 'f_decay', 'f_sustain', 'f_release']} W={210} Hh={106} col={DC.warn} /></Sec>
         <Sec title="LFO"><Row className="wrap2"><Knob card={card} name="lfo_rate" label="rate" /><Knob card={card} name="lfo_pitch" label="→ pitch" /><Knob card={card} name="lfo_cutoff" label="→ cutoff" color={DC.ok} /><Knob card={card} name="lfo_pw" label="→ pulse w." /></Row></Sec>
       </div>

@@ -109,9 +109,14 @@ fn build() -> Vec<DeviceSpec> {
                 p("glide", 0.0, 2.0, 0.0, "s", "Portamento time"),
                 e("mono", &ONOFF, 0, "Monophonic with legato"),
                 p("vel_sens", 0.0, 1.0, 0.5, "", "Velocity sensitivity"),
+                p("vel_cutoff", 0.0, 48.0, 0.0, "st", "Velocity to cutoff: how far the filter closes for the softest notes, so soft notes are darker"),
+                p("key_decay", 0.0, 1.0, 0.0, "", "Higher notes decay faster, as struck strings do: at 1 the amp decay halves per octave above C4 and doubles per octave below"),
                 p("level", -60.0, 12.0, 0.0, "dB", "Output level"),
             ],
             presets: vec![
+                // a struck string: bright at the hammer, darkening and dying away, longer in the bass;
+                // two slightly detuned strings beat gently; harder playing is brighter, not only louder
+                ("piano", vec![("osc1_level", 0.75), ("osc2_wave", 2.0), ("osc2_level", 0.7), ("osc2_fine", 3.0), ("unison", 2.0), ("detune", 4.0), ("spread", 0.35), ("cutoff", 900.0), ("key_track", 0.9), ("env_amount", 38.0), ("vel_cutoff", 26.0), ("f_attack", 0.001), ("f_decay", 0.8), ("f_sustain", 0.12), ("f_release", 0.4), ("attack", 0.001), ("decay", 5.0), ("sustain", 0.0), ("release", 0.45), ("key_decay", 0.7), ("vel_sens", 0.75)]),
                 ("saw_bass", vec![("osc2_level", 0.8), ("osc2_fine", 9.0), ("sub_level", 0.5), ("cutoff", 420.0), ("resonance", 0.25), ("env_amount", 38.0), ("filter_slope", 1.0), ("f_attack", 0.001), ("f_decay", 0.22), ("f_sustain", 0.15), ("attack", 0.002), ("decay", 0.3), ("sustain", 0.75), ("release", 0.08), ("mono", 1.0), ("vel_sens", 0.3)]),
                 ("sub_bass", vec![("osc1_wave", 3.0), ("sub_level", 0.4), ("cutoff", 600.0), ("attack", 0.004), ("release", 0.1), ("sustain", 1.0), ("mono", 1.0), ("vel_sens", 0.2)]),
                 ("supersaw_lead", vec![("osc2_level", 0.7), ("osc2_octave", 1.0), ("unison", 7.0), ("detune", 26.0), ("spread", 0.9), ("cutoff", 5200.0), ("resonance", 0.1), ("env_amount", 14.0), ("f_decay", 0.5), ("f_sustain", 0.6), ("attack", 0.008), ("decay", 0.4), ("sustain", 0.8), ("release", 0.35), ("lfo_rate", 5.5), ("lfo_pitch", 0.08), ("glide", 0.03)]),
