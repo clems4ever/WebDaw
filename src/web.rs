@@ -1193,6 +1193,13 @@ async fn ws_session(app: Arc<App>, socket: WebSocket) {
                                 app.probe_owner.store(if list.is_empty() { 0 } else { session }, Ordering::Relaxed);
                                 app.send(Ctl::Probe(list));
                             }
+                            // a fader or pan being dragged: {"type":"track","track":"bass","revision":12,"volume_db":2.5,"pan":0}
+                            // (offsets from what revision 12 sets), heard at once, saved when the client commits
+                            Some("track") => {
+                                let (Some(track), Some(revision)) = (v.get("track").and_then(|x| x.as_str()), v.get("revision").and_then(|x| x.as_u64())) else { continue };
+                                let num = |k: &str| v.get(k).and_then(|x| x.as_f64()).filter(|x| x.is_finite()).unwrap_or(0.0);
+                                app.send(Ctl::Track { track: track.to_string(), revision, volume_db: num("volume_db"), pan: num("pan") });
+                            }
                             // a control being dragged: heard at once, saved only when the client commits it
                             Some("param") => {
                                 let (Some(id), Some(params)) = (v.get("device").and_then(|x| x.as_str()), v.get("params").and_then(|x| x.as_object())) else { continue };

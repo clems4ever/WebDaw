@@ -9,8 +9,8 @@ import { clamp, PPQ, trackKind } from '../../lib/util';
 import { useCtx } from '../../lib/menu';
 import { autoItems } from '../../lib/menuItems';
 import { askValue } from '../../lib/ui';
-import { onFrame, useDaw } from '../../state/store';
-import { addTrack, cmd, nowTick, selectTrack } from '../../state/actions';
+import { get, onFrame, useDaw } from '../../state/store';
+import { addTrack, cmd, nowTick, selectTrack, wsSend } from '../../state/actions';
 import { laneValue } from '../auto/targets';
 import { Meter } from '../Meter';
 import { useDragControl } from './useDragControl';
@@ -44,6 +44,19 @@ function useAutomated(t: Track, target: 'volume' | 'pan', step: number): number 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pts, step]);
   return pts?.length ? v : undefined;
+}
+
+/** Hear a fader or pan while it is dragged, before the change is saved: the engine adds these
+ *  offsets to what the project's current revision sets (its value, or its lane's), so an
+ *  automated track keeps its shape. The commit makes a new revision, which ends the preview. */
+function preview(t: Track, volumeDb: number, pan: number) {
+  const revision = get().project?.revision;
+  if (revision !== undefined) wsSend({ type: 'track', track: t.id, revision, volume_db: volumeDb, pan });
+}
+
+/** Commit a gesture, or take its preview back if the server refuses it. */
+async function commitOrUndo(t: Track, commit: Promise<unknown> | undefined) {
+  if (commit && !(await commit)) preview(t, 0, 0);
 }
 
 /** Move a whole lane by `delta` (clamped to the control's range). */
@@ -132,12 +145,21 @@ function PanSlot({ t }: { t: Track }) {
   const base = automated ?? (t.pan || 0);
   const v = local ?? base;
   const ref = useRef<HTMLDivElement>(null);
-  const commit = (n: number) => (auto ? shiftLane(t, 'pan', n - base) : n !== (t.pan || 0) ? cmd({ cmd: 'set_track', track: t.id, pan: n }) : undefined);
+  const commit = (n: number, from = base) => (auto ? shiftLane(t, 'pan', n - from) : n !== (t.pan || 0) ? cmd({ cmd: 'set_track', track: t.id, pan: n }) : undefined);
+  // where the gesture started: previews and the commit are both relative to it
+  const start = useRef<number | undefined>(undefined);
   const ctl = useDragControl({
     axis: 'x', span: () => ref.current?.clientWidth || 100,
     get: () => (v + 1) / 2,
-    set: (n) => { let p = Math.round((n * 2 - 1) * 100) / 100; if (Math.abs(p) < 0.03) p = 0; setLocal(p); },
-    end: async () => { try { if (v !== base) await commit(v); } finally { setLocal(undefined); } },
+    set: (n) => {
+      let p = Math.round((n * 2 - 1) * 100) / 100; if (Math.abs(p) < 0.03) p = 0;
+      start.current ??= base;
+      setLocal(p); preview(t, 0, p - start.current);
+    },
+    end: async () => {
+      const from = start.current ?? base; start.current = undefined;
+      try { if (v !== from) await commitOrUndo(t, commit(v, from)); } finally { setLocal(undefined); }
+    },
     reset: () => { if (base) commit(0); },
     keyStep: 0.01,
   });
@@ -164,12 +186,21 @@ function Fader({ t, onValue }: { t: Track; onValue: (db: number) => void }) {
   const v = local ?? base;
   const ref = useRef<HTMLDivElement>(null), rail = useRef<HTMLDivElement>(null);
   useEffect(() => { onValue(v); });
-  const commit = (n: number) => (auto ? shiftLane(t, 'volume', n - base) : n !== t.volume_db ? cmd({ cmd: 'set_track', track: t.id, volume_db: n }) : undefined);
+  const commit = (n: number, from = base) => (auto ? shiftLane(t, 'volume', n - from) : n !== t.volume_db ? cmd({ cmd: 'set_track', track: t.id, volume_db: n }) : undefined);
+  // where the gesture started: previews and the commit are both relative to it
+  const start = useRef<number | undefined>(undefined);
   const ctl = useDragControl({
     axis: 'y', span: () => rail.current?.clientHeight || 100,
     get: () => toNorm(v),
-    set: (n, fine) => setLocal(toDb(n, fine)),
-    end: async () => { try { if (v !== base) await commit(v); } finally { setLocal(undefined); } },
+    set: (n, fine) => {
+      const db = toDb(n, fine);
+      start.current ??= base;
+      setLocal(db); preview(t, db - start.current, 0);
+    },
+    end: async () => {
+      const from = start.current ?? base; start.current = undefined;
+      try { if (v !== from) await commitOrUndo(t, commit(v, from)); } finally { setLocal(undefined); }
+    },
     reset: () => { if (base !== 0) commit(0); },
   });
   useCtx(ref, () => ({

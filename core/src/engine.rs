@@ -179,6 +179,9 @@ struct RtTrack {
     /// Solo gating per route: whether the main output and each send are let through.
     out_open: bool,
     sends_open: Vec<bool>,
+    /// A fader or pan control being dragged: dB and pan added to the track's own (or its lane's)
+    /// until the project changes, which carries the value the drag ended on.
+    live: [f64; 2],
 }
 
 #[derive(Clone, Copy)]
@@ -295,6 +298,19 @@ impl Engine {
                 f.dev.set_param(name, v);
                 return;
             }
+        }
+    }
+
+    /// Preview a track's fader and pan while they are dragged: `volume_db` and `pan` are added
+    /// to what the project (or its automation) sets, until the next revision. A preview made
+    /// against another revision than the one playing is stale (the drag already ended) and is
+    /// ignored, so it can never stack on the committed value.
+    pub fn live_track(&mut self, track: &str, revision: u64, volume_db: f64, pan: f64) {
+        if self.synced_rev != Some(revision) {
+            return;
+        }
+        if let Some(t) = self.tracks.iter_mut().flatten().find(|t| t.id == track) {
+            t.live = [volume_db.clamp(-96.0, 96.0), pan.clamp(-2.0, 2.0)];
         }
     }
 
@@ -447,8 +463,11 @@ impl Engine {
                     sends: vec![],
                     out_open: true,
                     sends_open: vec![],
+                    live: [0.0; 2],
                 },
             };
+            // a new revision carries whatever a drag ended on: previews stop applying
+            rt.live = [0.0; 2];
             // instrument
             match &pt.instrument {
                 Some(d) => {
@@ -954,6 +973,8 @@ fn process_block(rt: &mut RtTrack, pt: &Track, ctx: &BlockCtx, o: usize, n: usiz
             }
         }
     }
+    vol += rt.live[0];
+    pan += rt.live[1];
     let silent = pt.mute;
     let g = if silent { 0.0 } else { db_to_gain(vol) };
     let ang = (pan.clamp(-1.0, 1.0) + 1.0) * PI / 4.0;

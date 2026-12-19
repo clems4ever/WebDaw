@@ -173,6 +173,51 @@ describe('fader', () => {
   });
 });
 
+describe('dragging is heard before it is saved', () => {
+  const previews = () => server.sentOfType('track');
+
+  test('a fader sends its offset on every move, against the revision playing, and saves on release', async () => {
+    await mount();
+    const fd = strip('space').querySelector<HTMLElement>('.fd')!; // -4 dB, no lane
+    await drag(fd, at(fd, 10, 150), at(fd, 10, 100), { steps: 5 }); await settle();
+    const p = previews();
+    expect(p.length).toBeGreaterThanOrEqual(4);
+    expect(p.every((m) => m.track === 'space' && m.revision === 7 && m.pan === 0)).toBe(true);
+    // offsets from where the drag started, growing as it goes up
+    const offs = p.map((m) => m.volume_db);
+    expect(offs[0]).toBeGreaterThan(0);
+    expect(offs).toEqual([...offs].sort((a, b) => a - b));
+    // the saved value is the start plus the last offset
+    expect(server.lastCommand()).toEqual({ cmd: 'set_track', track: 'space', volume_db: +(-4 + offs.at(-1)!).toFixed(1) });
+  });
+
+  test('pan previews its offset too', async () => {
+    await mount();
+    const pan = strip('bass').querySelector<HTMLElement>('.snd.pan')!; // L20
+    await drag(pan, at(pan, 40, 8), at(pan, 100, 8), { steps: 4 }); await settle();
+    const last = previews().at(-1)!;
+    expect(last.volume_db).toBe(0); expect(last.pan).toBeGreaterThan(0);
+    expect(server.lastCommand().pan).toBeCloseTo(-0.2 + last.pan, 5);
+  });
+
+  test('on an automated track the preview and the saved lane move by the same amount', async () => {
+    await mount();
+    const fd = strip('bass').querySelector<HTMLElement>('.fd')!; // its lane is at -12 dB here
+    await drag(fd, at(fd, 10, 150), at(fd, 10, 120), { steps: 4 }); await settle();
+    const off = previews().at(-1)!.volume_db;
+    expect(off).toBeGreaterThan(0);
+    expect(server.lastCommand().points.map((p: { value: number }) => p.value)).toEqual([-12 + off, -3 + off, -6 + off].map((v) => +v.toFixed(3)));
+  });
+
+  test('a refused save takes the preview back', async () => {
+    await mount();
+    server.failures['/api/projects/' + get().pid + '/commands'] = [400, 'nope'];
+    const fd = strip('space').querySelector<HTMLElement>('.fd')!;
+    await drag(fd, at(fd, 10, 150), at(fd, 10, 110), { steps: 4 }); await settle();
+    expect(previews().at(-1)).toEqual({ type: 'track', track: 'space', revision: 7, volume_db: 0, pan: 0 });
+  });
+});
+
 describe('an automated fader', () => {
   // bass's volume lane: -12 dB at the start, ramping to -3 dB at tick 7680 (held), then -6 dB at 15360
   const lane = () => server.lastCommand().points as { time: number; value: number; hold: boolean }[];
