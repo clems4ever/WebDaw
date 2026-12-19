@@ -121,7 +121,7 @@ jobs:
   publish:
     # ghcr.io/<owner>/webdaw, tagged latest, dev and sha-<commit>
     name: Publish image
-    needs: [api, server, ui, docker]
+    needs: [api, server, ui, wasm, docker]
     if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
     runs-on: ubuntu-latest
     permissions:

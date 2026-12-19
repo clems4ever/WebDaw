@@ -598,6 +598,10 @@ fn websocket_per_project() {
         };
         assert_eq!(hello["type"], "hello");
         ws.send(Message::Text(json!({"type": "audio", "on": true}).to_string().into())).await.unwrap();
+        // a fader preview, a stale one and malformed ones are taken without complaint
+        for m in [json!({"type": "track", "track": "lead", "revision": 0, "volume_db": -6, "pan": 0.2}), json!({"type": "track", "track": "lead"}), json!({"type": "track", "revision": 1})] {
+            ws.send(Message::Text(m.to_string().into())).await.unwrap();
+        }
         // an edit made elsewhere arrives as an event
         let cookie2 = cookie.clone();
         tokio::task::spawn_blocking(move || send("POST", &format!("{base}/api/projects/{id}/transport"), Some(&cookie2), &[], Some(br#"{"action":"play"}"#), "application/json")).await.unwrap();

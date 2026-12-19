@@ -23,6 +23,8 @@ pub enum Ctl {
     Probe(Vec<(String, bool)>),
     /// Set a parameter on the running graph only (heard while a control is dragged).
     Param { device: String, name: String, value: f64 },
+    /// Preview a track's fader and pan offsets (dB, pan) against a project revision.
+    Track { track: String, revision: u64, volume_db: f64, pan: f64 },
     /// The project is being closed: the playback thread ends.
     Shutdown,
 }
@@ -245,6 +247,10 @@ fn playback(app: Arc<App>, rx: mpsc::Receiver<Ctl>) {
                 Ok(Ctl::Probe(list)) => engine.set_probes(list),
                 Ok(Ctl::Param { device, name, value }) => {
                     engine.live_param(&device, &name, value);
+                    quiet_since = Instant::now();
+                }
+                Ok(Ctl::Track { track, revision, volume_db, pan }) => {
+                    engine.live_track(&track, revision, volume_db, pan);
                     quiet_since = Instant::now();
                 }
                 Ok(Ctl::Shutdown) | Err(mpsc::TryRecvError::Disconnected) => return,

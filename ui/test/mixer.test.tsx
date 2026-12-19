@@ -41,7 +41,8 @@ describe('strips', () => {
     // what the bus and the master receive
     expect(strip('space').querySelector('.snd.self')!.textContent).toContain('1 send');
     expect(strip('master').querySelector('.snd.self')!.textContent).toContain('tracks');
-    expect(strip('bass').querySelector('.s-db')!.textContent).toBe('-6 dB ●'); // it has a volume lane
+    // it has a volume lane, which sets the level: the strip shows the lane's value at the playhead
+    expect(strip('bass').querySelector('.s-db')!.textContent).toBe('-12 dB ●');
     const add = document.querySelector('.strip.add button') as HTMLButtonElement;
     add.click(); await settle();
     expect(server.lastCommand()).toEqual({ cmd: 'add_track', name: 'Bus', kind: 'bus' });
@@ -146,12 +147,12 @@ describe('fader', () => {
 
   test('arrow keys nudge it and double-click resets it', async () => {
     await mount();
-    const fd = strip('bass').querySelector<HTMLElement>('.fd')!;
+    const fd = strip('space').querySelector<HTMLElement>('.fd')!;
     fd.focus(); key('ArrowUp', {}, fd); key('ArrowUp', { shiftKey: true }, fd); key('Enter', {}, fd);
     await tick(450); await settle();
-    expect(server.lastCommand().volume_db).toBeGreaterThan(-6);
+    expect(server.lastCommand().volume_db).toBeGreaterThan(-4);
     dbl(fd); await settle();
-    expect(server.lastCommand()).toEqual({ cmd: 'set_track', track: 'bass', volume_db: 0 });
+    expect(server.lastCommand()).toEqual({ cmd: 'set_track', track: 'space', volume_db: 0 });
     const n = server.commands.length;
     dbl(strip('vox').querySelector('.fd')!); await settle(); // already at 0 dB
     expect(server.commands.length).toBe(n);
@@ -159,16 +160,126 @@ describe('fader', () => {
 
   test('its menu: automation, a typed value, reset', async () => {
     await mount();
-    const fd = strip('bass').querySelector<HTMLElement>('.fd')!;
+    const fd = strip('space').querySelector<HTMLElement>('.fd')!;
     contextMenu(fd, at(fd, 5, 50)); await settle();
     menuItem('Enter value…')!.click(); await answerModal('-3');
-    expect(server.lastCommand()).toEqual({ cmd: 'set_track', track: 'bass', volume_db: -3 });
+    expect(server.lastCommand()).toEqual({ cmd: 'set_track', track: 'space', volume_db: -3 });
     contextMenu(fd, at(fd, 5, 50)); await settle();
     menuItem('Reset to default')!.click(); await settle();
-    expect(server.lastCommand()).toEqual({ cmd: 'set_track', track: 'bass', volume_db: 0 });
+    expect(server.lastCommand()).toEqual({ cmd: 'set_track', track: 'space', volume_db: 0 });
     contextMenu(fd, at(fd, 5, 50)); await settle();
     menuItem('Open automation')!.click(); await settle();
     expect(get().tab).toBe('auto'); expect(get().autoTarget).toBe('volume');
+  });
+});
+
+describe('dragging is heard before it is saved', () => {
+  const previews = () => server.sentOfType('track');
+
+  test('a fader sends its offset on every move, against the revision playing, and saves on release', async () => {
+    await mount();
+    const fd = strip('space').querySelector<HTMLElement>('.fd')!; // -4 dB, no lane
+    await drag(fd, at(fd, 10, 150), at(fd, 10, 100), { steps: 5 }); await settle();
+    const p = previews();
+    expect(p.length).toBeGreaterThanOrEqual(4);
+    expect(p.every((m) => m.track === 'space' && m.revision === 7 && m.pan === 0)).toBe(true);
+    // offsets from where the drag started, growing as it goes up
+    const offs = p.map((m) => m.volume_db);
+    expect(offs[0]).toBeGreaterThan(0);
+    expect(offs).toEqual([...offs].sort((a, b) => a - b));
+    // the saved value is the start plus the last offset
+    expect(server.lastCommand()).toEqual({ cmd: 'set_track', track: 'space', volume_db: +(-4 + offs.at(-1)!).toFixed(1) });
+  });
+
+  test('pan previews its offset too', async () => {
+    await mount();
+    const pan = strip('bass').querySelector<HTMLElement>('.snd.pan')!; // L20
+    await drag(pan, at(pan, 40, 8), at(pan, 100, 8), { steps: 4 }); await settle();
+    const last = previews().at(-1)!;
+    expect(last.volume_db).toBe(0); expect(last.pan).toBeGreaterThan(0);
+    expect(server.lastCommand().pan).toBeCloseTo(-0.2 + last.pan, 5);
+  });
+
+  test('on an automated track the preview and the saved lane move by the same amount', async () => {
+    await mount();
+    const fd = strip('bass').querySelector<HTMLElement>('.fd')!; // its lane is at -12 dB here
+    await drag(fd, at(fd, 10, 150), at(fd, 10, 120), { steps: 4 }); await settle();
+    const off = previews().at(-1)!.volume_db;
+    expect(off).toBeGreaterThan(0);
+    expect(server.lastCommand().points.map((p: { value: number }) => p.value)).toEqual([-12 + off, -3 + off, -6 + off].map((v) => +v.toFixed(3)));
+  });
+
+  test('a refused save takes the preview back', async () => {
+    await mount();
+    server.failures['/api/projects/' + get().pid + '/commands'] = [400, 'nope'];
+    const fd = strip('space').querySelector<HTMLElement>('.fd')!;
+    await drag(fd, at(fd, 10, 150), at(fd, 10, 110), { steps: 4 }); await settle();
+    expect(previews().at(-1)).toEqual({ type: 'track', track: 'space', revision: 7, volume_db: 0, pan: 0 });
+  });
+});
+
+describe('an automated fader', () => {
+  // bass's volume lane: -12 dB at the start, ramping to -3 dB at tick 7680 (held), then -6 dB at 15360
+  const lane = () => server.lastCommand().points as { time: number; value: number; hold: boolean }[];
+
+  test('follows its lane under the playhead', async () => {
+    await mount();
+    const fd = strip('bass').querySelector<HTMLElement>('.fd')!;
+    expect(fd.classList.contains('automated')).toBe(true);
+    expect(fd.title).toContain('follows the volume lane');
+    expect(fd.getAttribute('aria-valuetext')).toBe('-12 dB');
+    live.transport = { tick: 3840, at: performance.now() }; runFrame(performance.now()); await settle();
+    expect(fd.getAttribute('aria-valuetext')).toBe('-7.5 dB'); // halfway up the ramp
+    expect(strip('bass').querySelector('.s-db')!.textContent).toBe('-7.5 dB ●');
+    live.transport = { tick: 9000, at: performance.now() }; runFrame(performance.now()); await settle();
+    expect(fd.getAttribute('aria-valuetext')).toBe('-3 dB'); // held
+    // a track without a lane is untouched by the playhead
+    expect(strip('space').querySelector('.fd')!.getAttribute('aria-valuetext')).toBe('-4 dB');
+    expect(strip('space').querySelector('.fd')!.classList.contains('automated')).toBe(false);
+  });
+
+  test('dragging it moves the whole lane, keeping its shape', async () => {
+    await mount();
+    const fd = strip('bass').querySelector<HTMLElement>('.fd')!;
+    await drag(fd, at(fd, 10, 150), at(fd, 10, 110), { steps: 6 }); await settle();
+    const c = server.lastCommand();
+    expect(c.cmd).toBe('set_automation'); expect(c.track).toBe('bass'); expect(c.target).toBe('volume');
+    const d = lane()[0].value - -12;
+    expect(d).toBeGreaterThan(0);
+    expect(lane()).toEqual([{ time: 0, value: -12 + d, hold: false }, { time: 8, value: -3 + d, hold: true }, { time: 16, value: -6 + d, hold: false }]);
+    expect(server.commands.some((x) => x.cmd === 'set_track')).toBe(false);
+  });
+
+  test('double-click, a typed value and the menu set the level here by moving the lane', async () => {
+    await mount();
+    const fd = strip('bass').querySelector<HTMLElement>('.fd')!;
+    dbl(fd); await settle(); // 0 dB at the playhead: +12 everywhere
+    expect(lane().map((p) => p.value)).toEqual([0, 9, 6]);
+    contextMenu(fd, at(fd, 5, 50)); await settle();
+    menuItem('Enter value…')!.click(); await answerModal('-6');
+    expect(lane().map((p) => p.value)).toEqual([-6, 3, 0]);
+    contextMenu(fd, at(fd, 5, 50)); await settle();
+    menuItem('0 dB here (moves the lane)')!.click(); await settle();
+    expect(lane().map((p) => p.value)).toEqual([0, 9, 6]);
+    // the menu can still remove the lane, after which the fader is a plain fader again
+    contextMenu(fd, at(fd, 5, 50)); await settle();
+    menuItem('Delete automation')!.click(); await settle();
+    expect(server.lastCommand()).toEqual({ cmd: 'clear_automation', track: 'bass', target: 'volume' });
+  });
+
+  test('a lane pushed past the range is clamped, and an automated pan moves its lane too', async () => {
+    await mount(() => {
+      server.project.tracks.find((t) => t.id === 'vox')!.automation.push({ target: 'pan', points: [{ time: 0, value: -0.5 }, { time: 3840, value: 0.8 }] });
+    });
+    const pan = strip('vox').querySelector<HTMLElement>('.snd.pan')!;
+    expect(pan.textContent).toContain('L50');
+    expect(pan.title).toContain('moves the whole lane');
+    contextMenu(pan, at(pan, 5, 5)); await settle();
+    menuItem('Enter value…')!.click(); await answerModal('0.5'); // +1 everywhere: 0.8 + 1 is past R100
+    expect(server.lastCommand()).toEqual({ cmd: 'set_automation', track: 'vox', target: 'pan', points: [{ time: 0, value: 0.5, hold: false }, { time: 4, value: 1, hold: false }] });
+    contextMenu(pan, at(pan, 5, 5)); await settle();
+    menuItem('Centre here (moves the lane)')!.click(); await settle();
+    expect(server.lastCommand().points.map((p: { value: number }) => p.value)).toEqual([0, 1]);
   });
 });
 

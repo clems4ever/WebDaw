@@ -4,13 +4,14 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Button, NativeSelect, Text, UnstyledButton } from '@mantine/core';
 import { IconPlus } from '@tabler/icons-react';
-import type { Track } from '../../lib/types';
-import { clamp, trackKind } from '../../lib/util';
+import type { AutoPoint, Track } from '../../lib/types';
+import { clamp, PPQ, trackKind } from '../../lib/util';
 import { useCtx } from '../../lib/menu';
 import { autoItems } from '../../lib/menuItems';
 import { askValue } from '../../lib/ui';
-import { useDaw } from '../../state/store';
-import { addTrack, cmd, selectTrack } from '../../state/actions';
+import { get, onFrame, useDaw } from '../../state/store';
+import { addTrack, cmd, nowTick, selectTrack, wsSend } from '../../state/actions';
+import { laneValue } from '../auto/targets';
 import { Meter } from '../Meter';
 import { useDragControl } from './useDragControl';
 import './mixer.css';
@@ -22,6 +23,49 @@ const dbText = (v: number) => (v > 0 ? '+' : '') + trim(v, 1);
 const toNorm = (db: number) => clamp((db - LO) / (HI - LO), 0, 1);
 const toDb = (n: number, fine: boolean) => { const s = fine ? 0.1 : 0.5; return clamp(Math.round((LO + n * (HI - LO)) / s) * s, LO, HI); };
 const panText = (v: number) => (Math.abs(v) < 0.005 ? 'C' : (v < 0 ? 'L' : 'R') + Math.round(Math.abs(v) * 100));
+
+// Automated volume and pan. A track's automation lane, when it has one, sets the control during
+// playback, so the fader or pan slot shows the lane's value under the playhead and moves with
+// it. Grabbing it still works: the change moves the whole lane up or down by the same amount,
+// so a fade keeps its shape and the track simply gets louder or quieter.
+const LANE_RANGE = { volume: [-70, 12], pan: [-1, 1] } as const;
+
+/** The lane's value under the playhead, followed every frame (a re-render only when it moves by
+ *  `step`); undefined when the control has no lane. */
+function useAutomated(t: Track, target: 'volume' | 'pan', step: number): number | undefined {
+  const pts = t.automation.find((l) => l.target === target)?.points;
+  const read = (p: AutoPoint[]) => Math.round(laneValue(p, nowTick()) / step) * step;
+  const [v, setV] = useState(() => (pts?.length ? read(pts) : 0));
+  useEffect(() => {
+    if (!pts?.length) return;
+    const update = () => { const x = read(pts); setV((old) => (old === x ? old : x)); };
+    update();
+    return onFrame(update);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pts, step]);
+  return pts?.length ? v : undefined;
+}
+
+/** Hear a fader or pan while it is dragged, before the change is saved: the engine adds these
+ *  offsets to what the project's current revision sets (its value, or its lane's), so an
+ *  automated track keeps its shape. The commit makes a new revision, which ends the preview. */
+function preview(t: Track, volumeDb: number, pan: number) {
+  const revision = get().project?.revision;
+  if (revision !== undefined) wsSend({ type: 'track', track: t.id, revision, volume_db: volumeDb, pan });
+}
+
+/** Commit a gesture, or take its preview back if the server refuses it. */
+async function commitOrUndo(t: Track, commit: Promise<unknown> | undefined) {
+  if (commit && !(await commit)) preview(t, 0, 0);
+}
+
+/** Move a whole lane by `delta` (clamped to the control's range). */
+function shiftLane(t: Track, target: 'volume' | 'pan', delta: number) {
+  const pts = t.automation.find((l) => l.target === target)?.points;
+  if (!pts?.length || !delta) return;
+  const [lo, hi] = LANE_RANGE[target];
+  return cmd({ cmd: 'set_automation', track: t.id, target, points: pts.map((p) => ({ time: p.time / PPQ, value: +clamp(p.value + delta, lo, hi).toFixed(3), hold: !!p.hold })) });
+}
 
 // ------------------------------------------------------------------- routing
 /** Would routing `from` into `to` loop back? True when `to` already feeds `from` (as the server checks). */
@@ -96,27 +140,39 @@ function SendSlot({ t, bus, hl }: { t: Track; bus: Track; hl: boolean }) {
 
 function PanSlot({ t }: { t: Track }) {
   const [local, setLocal] = useState<number | undefined>(undefined);
-  const v = local ?? (t.pan || 0);
+  const automated = useAutomated(t, 'pan', 0.01);
+  const auto = automated !== undefined;
+  const base = automated ?? (t.pan || 0);
+  const v = local ?? base;
   const ref = useRef<HTMLDivElement>(null);
-  const auto = t.automation.some((l) => l.target === 'pan');
+  const commit = (n: number, from = base) => (auto ? shiftLane(t, 'pan', n - from) : n !== (t.pan || 0) ? cmd({ cmd: 'set_track', track: t.id, pan: n }) : undefined);
+  // where the gesture started: previews and the commit are both relative to it
+  const start = useRef<number | undefined>(undefined);
   const ctl = useDragControl({
     axis: 'x', span: () => ref.current?.clientWidth || 100,
     get: () => (v + 1) / 2,
-    set: (n) => { let p = Math.round((n * 2 - 1) * 100) / 100; if (Math.abs(p) < 0.03) p = 0; setLocal(p); },
-    end: async () => { try { if (v !== (t.pan || 0)) await cmd({ cmd: 'set_track', track: t.id, pan: v }); } finally { setLocal(undefined); } },
-    reset: () => { if (t.pan) cmd({ cmd: 'set_track', track: t.id, pan: 0 }); },
+    set: (n) => {
+      let p = Math.round((n * 2 - 1) * 100) / 100; if (Math.abs(p) < 0.03) p = 0;
+      start.current ??= base;
+      setLocal(p); preview(t, 0, p - start.current);
+    },
+    end: async () => {
+      const from = start.current ?? base; start.current = undefined;
+      try { if (v !== from) await commitOrUndo(t, commit(v, from)); } finally { setLocal(undefined); }
+    },
+    reset: () => { if (base) commit(0); },
     keyStep: 0.01,
   });
   useCtx(ref, () => ({
     title: `${t.name} · pan`, value: panText(v),
     target: { kind: 'param', label: `${t.name} · pan, ${panText(v)}`, track: t.id, params: { pan: v } },
     items: [...autoItems(t.id, 'pan'), null,
-      { label: 'Enter value…', run: async () => { const n = await askValue('Pan', v, -1, 1); if (n !== null && n !== v) cmd({ cmd: 'set_track', track: t.id, pan: n }); } },
-      { label: 'Centre', disabled: !t.pan, run: () => cmd({ cmd: 'set_track', track: t.id, pan: 0 }) }],
+      { label: 'Enter value…', run: async () => { const n = await askValue('Pan', v, -1, 1); if (n !== null && n !== v) commit(n); } },
+      { label: auto ? 'Centre here (moves the lane)' : 'Centre', disabled: !base, run: () => commit(0) }],
   }));
   return (
     <div ref={ref} {...ctl} className={'snd pan on' + (auto ? ' automated' : '')} data-c="pan" aria-label="Pan" aria-valuetext={panText(v)}
-      title={'Pan · drag sideways · double-click to centre · Shift for fine steps' + (auto ? '\nThis track has a pan automation lane, which takes over during playback.' : '')}>
+      title={'Pan · drag sideways · double-click to centre · Shift for fine steps' + (auto ? '\nAutomated: this follows the pan lane, and moving it moves the whole lane.' : '')}>
       <i style={{ left: (50 + Math.min(0, v) * 50).toFixed(1) + '%', width: (Math.abs(v) * 50).toFixed(1) + '%' }} /><b>Pan</b><span>{panText(v)}</span>
     </div>
   );
@@ -124,27 +180,39 @@ function PanSlot({ t }: { t: Track }) {
 
 function Fader({ t, onValue }: { t: Track; onValue: (db: number) => void }) {
   const [local, setLocal] = useState<number | undefined>(undefined);
-  const v = local ?? t.volume_db;
+  const automated = useAutomated(t, 'volume', 0.1);
+  const auto = automated !== undefined;
+  const base = automated ?? t.volume_db;
+  const v = local ?? base;
   const ref = useRef<HTMLDivElement>(null), rail = useRef<HTMLDivElement>(null);
   useEffect(() => { onValue(v); });
+  const commit = (n: number, from = base) => (auto ? shiftLane(t, 'volume', n - from) : n !== t.volume_db ? cmd({ cmd: 'set_track', track: t.id, volume_db: n }) : undefined);
+  // where the gesture started: previews and the commit are both relative to it
+  const start = useRef<number | undefined>(undefined);
   const ctl = useDragControl({
     axis: 'y', span: () => rail.current?.clientHeight || 100,
     get: () => toNorm(v),
-    set: (n, fine) => setLocal(toDb(n, fine)),
-    end: async () => { try { if (v !== t.volume_db) await cmd({ cmd: 'set_track', track: t.id, volume_db: v }); } finally { setLocal(undefined); } },
-    reset: () => { if (t.volume_db !== 0) cmd({ cmd: 'set_track', track: t.id, volume_db: 0 }); },
+    set: (n, fine) => {
+      const db = toDb(n, fine);
+      start.current ??= base;
+      setLocal(db); preview(t, db - start.current, 0);
+    },
+    end: async () => {
+      const from = start.current ?? base; start.current = undefined;
+      try { if (v !== from) await commitOrUndo(t, commit(v, from)); } finally { setLocal(undefined); }
+    },
+    reset: () => { if (base !== 0) commit(0); },
   });
-  const auto = t.automation.some((l) => l.target === 'volume');
   useCtx(ref, () => ({
     title: `${t.name} · volume`, value: dbText(v) + ' dB',
     target: { kind: 'param', label: `${t.name} · volume, ${dbText(v)} dB`, track: t.id, params: { volume: v } },
     items: [...autoItems(t.id, 'volume'), null,
-      { label: 'Enter value…', run: async () => { const n = await askValue('Volume', v, LO, HI, 'dB'); if (n !== null && n !== v) cmd({ cmd: 'set_track', track: t.id, volume_db: n }); } },
-      { label: 'Reset to default', hint: '0 dB', disabled: t.volume_db === 0, run: () => cmd({ cmd: 'set_track', track: t.id, volume_db: 0 }) }],
+      { label: 'Enter value…', run: async () => { const n = await askValue('Volume', v, LO, HI, 'dB'); if (n !== null && n !== v) commit(n); } },
+      { label: auto ? '0 dB here (moves the lane)' : 'Reset to default', hint: '0 dB', disabled: base === 0, run: () => commit(0) }],
   }));
   return (
-    <div ref={ref} {...ctl} className="fd" data-c="fader" aria-label="Volume" aria-valuetext={dbText(v) + ' dB'}
-      title={'Volume · drag up or down · double-click for 0 dB · Shift for fine steps' + (auto ? '\nThis track has a volume automation lane, which takes over during playback.' : '')}>
+    <div ref={ref} {...ctl} className={'fd' + (auto ? ' automated' : '')} data-c="fader" aria-label="Volume" aria-valuetext={dbText(v) + ' dB'}
+      title={'Volume · drag up or down · double-click for 0 dB · Shift for fine steps' + (auto ? '\nAutomated: the fader follows the volume lane, and moving it moves the whole lane up or down.' : '')}>
       <div className="rail" ref={rail}>
         <div className="zero" style={{ bottom: (toNorm(0) * 100).toFixed(1) + '%' }} />
         <div className="cap" style={{ bottom: (toNorm(v) * 100).toFixed(1) + '%' }} />
