@@ -34,6 +34,8 @@ div.s-out.fixed { display: flex; align-items: center; height: 22px; color: var(-
 .fd .zero { position: absolute; left: 4px; right: 4px; height: 1px; background: var(--strong); }
 .fd .cap { position: absolute; left: 5px; width: 24px; height: 12px; margin-bottom: -6px; border-radius: 3px; background: linear-gradient(var(--cap-top), var(--cap-bottom)); box-shadow: 0 1px 3px var(--cap-shadow); border-bottom: 2px solid var(--tc); }
 .fd.drag .cap, .fd:hover .cap { background: var(--cap-top); }
+/* automated: the lane moves the fader; its cap is marked like the automation itself */
+.fd.automated .cap { border-bottom-color: var(--pink); box-shadow: 0 0 0 1px var(--pink), 0 1px 3px var(--cap-shadow); }
 .mwrap { position: relative; width: 12px; flex: none; }
 .s-foot { display: flex; align-items: center; gap: 4px; flex: none; }
 .s-db { flex: 1; font: 11px ui-monospace, Menlo, monospace; color: var(--dim); white-space: nowrap; }
