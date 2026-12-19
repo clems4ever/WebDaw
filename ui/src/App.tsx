@@ -4,6 +4,7 @@ import { Redirect, Route, Switch, useLocation, useSearch } from 'wouter';
 import { runFrame, useDaw } from './state/store';
 import { stepMeters } from './lib/meters';
 import { loadSession, loginPath } from './state/session';
+import { initMidi } from './state/midi';
 import { SignIn, safeNext } from './components/account/SignIn';
 import { ProjectsHome } from './components/projects/ProjectsHome';
 import { LibraryPage } from './components/library/LibraryPage';
@@ -31,7 +32,7 @@ function LoginRoute() {
 export function App() {
   const me = useDaw((s) => s.me);
   const [loc] = useLocation();
-  useEffect(() => { loadSession(); startFrames(); }, []);
+  useEffect(() => { loadSession(); startFrames(); initMidi(); }, []);
   if (me === undefined) return <Loading />;
   if (me === null && !loc.startsWith('/login')) {
     // a failed Google sign-in comes back as ?auth_error=<reason>: the sign-in page explains it

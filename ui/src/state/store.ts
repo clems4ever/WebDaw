@@ -44,6 +44,13 @@ export interface DawState {
   monitorVolume: number;
   monitorMuted: boolean;
   recording: boolean;
+  /** MIDI: whether the browser has it and this site may use it, the inputs it sees, the ones
+   *  switched off here, when each last sent something (for its light), and the record grid. */
+  midiStatus: 'unsupported' | 'off' | 'on' | 'denied';
+  midiDevices: { id: string; name: string; manufacturer: string; connected: boolean }[];
+  midiOff: string[];
+  midiSeen: Record<string, number>;
+  midiQuantize: string;
   clipboard: ClipboardData | null;
   comments: Comment[];
   commentsOpen: boolean;
@@ -68,6 +75,8 @@ export const useDaw = create<DawState>(() => ({
   tab: 'mixer', mobileView: 'arrange', autoView: 'all', autoTarget: 'volume',
   view: { ppb: 22, scrollX: 0, free: false },
   connected: false, audioOn: false, recording: false,
+  midiStatus: 'off', midiDevices: [], midiOff: JSON.parse(localStorage.getItem('daw-midi-off') || '[]'), midiSeen: {},
+  midiQuantize: localStorage.getItem('daw-midi-quantize') || 'Off',
   monitorVolume: Number.isFinite(storedVolume) ? Math.max(0, Math.min(100, storedVolume)) : 80,
   monitorMuted: localStorage.getItem('daw-monitor-muted') === '1',
   clipboard: null, comments: [], commentsOpen: storedComments, composing: null,
