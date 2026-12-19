@@ -96,7 +96,7 @@ pub fn tool_list() -> Value {
                     "format": {"type": "string", "enum": ["wav", "flac", "mp3"], "description": "Default wav (flac/mp3 need ffmpeg on the server)"},
                     "bit_depth": {"type": "string", "enum": ["16", "24", "32f"], "description": "Default 24; 16 and 24 are dithered"},
                     "sample_rate": {"type": "integer", "description": "Default the project's rate"},
-                    "oversample": {"type": "integer", "enum": [1, 2, 4], "description": "Run the engine at this multiple of the sample rate; default 2, or 1 when the project hosts CLAP plugins, which can sound different away from the live rate"},
+                    "oversample": {"type": "integer", "enum": [1, 2, 4], "description": "Run the engine at this multiple of the sample rate; default 2"},
                     "tail": {"type": "number", "description": "Seconds of reverb/delay tail after the end; default 2"},
                     "dry_master": {"type": "boolean", "description": "Bypass master effects"}
                 },
@@ -280,7 +280,7 @@ pub fn call(app: &Arc<App>, name: &str, args: &Value, actor: &str) -> ToolResult
             let p = app.project();
             let (from, to) = range(o, &p)?;
             let tracks = track_list(o, &p)?;
-            let os = o.get("oversample").and_then(|v| v.as_u64()).map(|v| v as usize).unwrap_or_else(|| crate::render::default_oversample(&p));
+            let os = o.get("oversample").and_then(|v| v.as_u64()).map(|v| v as usize).unwrap_or(crate::render::DEFAULT_OVERSAMPLE);
             if ![1, 2, 4].contains(&os) {
                 return Err("oversample must be 1, 2 or 4".into());
             }

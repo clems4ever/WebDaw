@@ -108,7 +108,7 @@ fn describing_commands_devices_and_topics() {
     let cmd = text(&a, "describe", json!({"topic":"set_clip"}));
     assert!(cmd.contains("fields:") && cmd.contains("example:"));
     refusal(&a, "describe", json!({"topic":"set_cli"}), "did you mean \"set_clip\"");
-    refusal(&a, "describe", json!({"topic":"patches:synth"}), "CLAP plugins");
+    refusal(&a, "describe", json!({"topic":"patches:synth"}), "no topic");
 }
 
 #[test]

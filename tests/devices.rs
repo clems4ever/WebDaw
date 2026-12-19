@@ -242,7 +242,7 @@ fn routing_solo_mute_stems_and_formats() {
     let r = render(&p, &dir, &RenderOpts { sample_rate: Some(44100), ..opts(1) });
     assert_eq!(r.sample_rate, 44100);
     check(&r.frames, "44.1 kHz");
-    assert_eq!(daw::render::default_oversample(&p), 2);
+    assert_eq!(daw::render::DEFAULT_OVERSAMPLE, 2);
 }
 
 #[test]

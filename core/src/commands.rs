@@ -38,11 +38,10 @@ pub fn command_docs() -> Vec<CommandDoc> {
         c("add_track", "Add a track. Instrument tracks get an instrument device; bus tracks receive other tracks via `output` or sends.", vec![
             f("name", "string", true, "Display name; the id is derived from it (\"Lead Synth\" -> lead-synth)"),
             f("kind", "string", false, "instrument (default), audio or bus"),
-            f("instrument", "string", false, "Instrument kind for instrument tracks: synth (default), drums, sampler, or an installed clap:<id> instrument"),
+            f("instrument", "string", false, "Instrument kind for instrument tracks: synth (default), drums or sampler"),
             f("sample", "string", false, "Sampler: one WAV path"),
             f("zones", "array|object", false, "Sampler: multi-sample map, see add_device"),
             f("preset", "string", false, "Instrument preset name (see describe device:<kind>)"),
-            f("patch", "string", false, "A CLAP plugin's own preset: a name from describe \"patches:<kind>\" (e.g. \"Basses/Attack Bass\", or just the last part when unambiguous) or a path to one of its preset files. Loads the whole sound; params given alongside are applied on top"),
             f("params", "object", false, "Instrument param overrides"),
             f("volume_db", "number", false, "Fader, dB"),
             f("pan", "number", false, "-1 (left) .. 1 (right)"),
@@ -66,7 +65,6 @@ pub fn command_docs() -> Vec<CommandDoc> {
             f("track", "id", true, "Track id (use \"master\" for the master chain)"),
             f("kind", "string", true, "Device kind (see describe devices)"),
             f("preset", "string", false, "Preset name"),
-            f("patch", "string", false, "A CLAP plugin's own preset: a name from describe \"patches:<kind>\" (e.g. \"Basses/Attack Bass\", or just the last part when unambiguous) or a path to one of its preset files. Loads the whole sound; params given alongside are applied on top"),
             f("params", "object", false, "Param overrides; enum params accept labels, e.g. {\"mode\":\"tube\"}"),
             f("sidechain", "string", false, "Track id that keys this device (compressor)"),
             f("sample", "string", false, "WAV path relative to the project folder (sampler)"),
@@ -78,7 +76,6 @@ pub fn command_docs() -> Vec<CommandDoc> {
             f("device", "id", true, "Device id"),
             f("params", "object", false, "Params to change"),
             f("preset", "string", false, "Load a preset first (resets other params to defaults)"),
-            f("patch", "string|null", false, "A CLAP plugin's own preset: a name from describe \"patches:<kind>\" (e.g. \"Basses/Attack Bass\", or just the last part when unambiguous) or a path to one of its preset files. Loads the whole sound; params given alongside are applied on top; null returns to the plugin's starting sound"),
             f("bypass", "bool", false, ""),
             f("sidechain", "string|null", false, "Key track id"),
             f("sample", "string|null", false, "Sample path"),
@@ -313,7 +310,7 @@ fn make_device(p: &Project, track_id: &str, kind: &str, o: &Map<String, Value>) 
         let hint = suggest(kind, kinds.iter()).map(|s| format!("; did you mean \"{s}\"")).unwrap_or_default();
         format!("unknown device kind \"{kind}\"{hint}. Kinds: {}", kinds.join(", "))
     })?;
-    let mut d = Device { id: unique_id(&format!("{track_id}/{}", if kind.starts_with("clap:") { plugin_short_name(kind) } else { kind.to_string() }), &p.all_ids()), kind: kind.to_string(), params: spec.defaults(), bypass: false, sidechain: None, sample: None, zones: vec![], state: None, patch: None };
+    let mut d = Device { id: unique_id(&format!("{track_id}/{}", kind), &p.all_ids()), kind: kind.to_string(), params: spec.defaults(), bypass: false, sidechain: None, sample: None, zones: vec![], state: None, patch: None };
     apply_device_fields(p, &mut d, o)?;
     Ok(d)
 }
@@ -328,36 +325,6 @@ fn apply_device_fields(p: &Project, d: &mut Device, o: &Map<String, Value>) -> R
         d.params = spec.defaults();
         for (k, v) in &preset.1 {
             d.params.insert(k.to_string(), *v);
-        }
-    }
-    if o.contains_key("patch") {
-        if let Some(e) = o.get("__patch_error").and_then(|e| e.as_str()) {
-            return Err(e.to_string());
-        }
-        match o.get("patch") {
-            Some(Value::Null) => {
-                // back to the plugin's own starting state
-                if d.state.take().is_some() {
-                    d.params = spec.defaults();
-                }
-                d.patch = None;
-            }
-            Some(Value::String(_)) => {
-                // the store loads the patch in the plugin and hands over what it produced
-                let loaded = o.get("__patch").and_then(|v| v.as_object()).ok_or("a patch can only be loaded by a running server or `daw call`: it needs the plugin")?;
-                let state = loaded.get("state").and_then(|v| v.as_str()).ok_or("patch state missing")?;
-                d.state = Some(safe_path(state)?);
-                d.patch = loaded.get("name").and_then(|v| v.as_str()).map(|s| s.to_string());
-                d.params = spec.defaults();
-                if let Some(values) = loaded.get("params").and_then(|v| v.as_object()) {
-                    for (k, v) in values {
-                        if let (Some(ps), Some(x)) = (spec.param(k), v.as_f64()) {
-                            d.params.insert(k.clone(), x.clamp(ps.min, ps.max));
-                        }
-                    }
-                }
-            }
-            _ => return Err("\"patch\" must be a patch name, a preset file path, or null".into()),
         }
     }
     if let Some(params) = o.get("params") {
@@ -763,18 +730,18 @@ pub fn apply_command(p: &mut Project, cmd: &Value) -> R<Value> {
             }
             if kind == TrackKind::Instrument {
                 let ik = opt_str(o, "instrument")?.unwrap_or("synth");
-                let spec = devices::spec(ik).filter(|s| s.instrument).ok_or_else(|| format!("\"{ik}\" is not an instrument; use synth, drums, sampler or an installed clap:<id> instrument"))?;
+                let spec = devices::spec(ik).filter(|s| s.instrument).ok_or_else(|| format!("\"{ik}\" is not an instrument; use synth, drums or sampler"))?;
                 let mut sub = Map::new();
-                for k in ["preset", "patch", "__patch", "__patch_error", "params", "sample", "zones"] {
+                for k in ["preset", "params", "sample", "zones"] {
                     if let Some(v) = o.get(k) {
                         sub.insert(k.to_string(), v.clone());
                     }
                 }
-                let mut d = Device { id: format!("{id}/{}", if ik.starts_with("clap:") { plugin_short_name(ik) } else { ik.to_string() }), kind: spec.kind.to_string(), params: spec.defaults(), bypass: false, sidechain: None, sample: None, zones: vec![], state: None, patch: None };
+                let mut d = Device { id: format!("{id}/{}", ik), kind: spec.kind.to_string(), params: spec.defaults(), bypass: false, sidechain: None, sample: None, zones: vec![], state: None, patch: None };
                 apply_device_fields(p, &mut d, &sub)?;
                 t.instrument = Some(d);
-            } else if o.contains_key("instrument") || o.contains_key("preset") || o.contains_key("patch") || o.contains_key("params") {
-                return Err("instrument, preset, patch and params only apply to instrument tracks".into());
+            } else if o.contains_key("instrument") || o.contains_key("preset") || o.contains_key("params") {
+                return Err("instrument, preset and params only apply to instrument tracks".into());
             }
             // keep the master last
             let master_pos = p.tracks.iter().position(|t| t.kind == TrackKind::Master).unwrap_or(p.tracks.len());
@@ -1315,13 +1282,6 @@ fn automation_range(p: &Project, ti: usize, target: &str) -> R<AutoRange> {
     }
 }
 
-/// The short name a plugin's device ids use ("clap:com.vendor.super-synth" -> "super-synth").
-fn plugin_short_name(kind: &str) -> String {
-    #[cfg(feature = "native")]
-    return crate::clap_host::short_name(kind);
-    #[cfg(not(feature = "native"))]
-    return kind.rsplit(['.', ':']).next().unwrap_or(kind).to_string();
-}
 
 #[cfg(test)]
 mod tests {

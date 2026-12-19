@@ -57,11 +57,6 @@ impl Store {
             let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("project");
             Project::new(name)
         };
-        for d in project.tracks.iter().flat_map(|t| t.devices()) {
-            if let Some(state) = &d.state {
-                crate::clap_host::recall_patch(dir, state);
-            }
-        }
         let store = Store { project: Arc::new(project), dir: dir.to_path_buf(), undo: vec![], redo: vec![], history: vec![] };
         store.save()?;
         Ok(store)
@@ -119,7 +114,6 @@ impl Store {
 
     /// Fill in details that need the file system (audio clip length from the file).
     fn prepare(&self, cmd: &Value, project: &Project) -> Value {
-        let cmd = &self.prepare_patch(cmd, project);
         if let Some(z) = cmd.get("zones").and_then(|z| z.as_object()) {
             if let Some(folder) = z.get("folder").and_then(|f| f.as_str()) {
                 // on failure the command reports why (a missing folder, no WAV files in it)
@@ -144,26 +138,6 @@ impl Store {
                 let ticks = seconds_to_ticks(secs, project.tempo).ceil() as i64;
                 cmd["__file_ticks"] = json!(ticks.max(PPQ / 4));
             }
-        }
-        cmd
-    }
-
-    /// Load a plugin patch named by "patch": the plugin itself turns the preset file into a
-    /// state and param values, which the command then stores on the device.
-    fn prepare_patch(&self, cmd: &Value, project: &Project) -> Value {
-        let Some(name) = cmd.get("patch").and_then(|p| p.as_str()) else { return cmd.clone() };
-        let kind = match cmd.get("cmd").and_then(|c| c.as_str()) {
-            Some("add_device") => cmd.get("kind").and_then(|k| k.as_str()).map(|k| k.to_string()),
-            Some("add_track") => Some(cmd.get("instrument").and_then(|k| k.as_str()).unwrap_or("synth").to_string()),
-            Some("set_device") => cmd.get("device").and_then(|d| d.as_str()).and_then(|d| project.find_device(d)).map(|(_, d)| d.kind.clone()),
-            _ => None,
-        };
-        // without a kind the command fails on its own terms (unknown device, missing field)
-        let Some(kind) = kind else { return cmd.clone() };
-        let mut cmd = cmd.clone();
-        match crate::clap_host::prepare_patch(&self.dir, &kind, name) {
-            Ok(loaded) => cmd["__patch"] = loaded,
-            Err(e) => cmd["__patch_error"] = json!(e),
         }
         cmd
     }
