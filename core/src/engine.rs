@@ -207,6 +207,10 @@ pub struct Engine {
     /// Playback just started or moved: notes already sounding there are started too (chased).
     chase: bool,
     audio: HashMap<String, Option<Arc<AudioData>>>,
+    /// Only use audio already prepared (inserted with `insert_audio`): never decode, resample or
+    /// time-stretch here. Set in the browser's audio thread, where that work would stall playback
+    /// for seconds; a worker prepares the audio instead (see `missing_audio`).
+    pub prepared_only: bool,
     live: Vec<(String, u8, u8, bool)>,
     /// Processing order grouped into levels of mutually independent tracks.
     levels: Vec<Vec<usize>>,
@@ -236,6 +240,7 @@ impl Engine {
             loop_range: None,
             chase: false,
             audio: HashMap::new(),
+            prepared_only: false,
             live: vec![],
             levels: vec![],
             total_latency: 0,
@@ -403,6 +408,9 @@ impl Engine {
         if let Some(a) = self.audio.get(path) {
             return a.clone();
         }
+        if self.prepared_only {
+            return None;
+        }
         let loaded = self.files.audio(path, self.sr);
         self.audio.insert(path.to_string(), loaded.clone());
         loaded
@@ -418,6 +426,9 @@ impl Engine {
         if let Some(a) = self.audio.get(&key) {
             return a.clone();
         }
+        if self.prepared_only {
+            return None;
+        }
         let data = Arc::new(AudioData { frames: crate::dsp::time_stretch(&base.frames, stretch, self.sr), sample_rate: self.sr });
         self.audio.insert(key, Some(data.clone()));
         Some(data)
@@ -426,6 +437,45 @@ impl Engine {
     /// Forget cached audio so changed files are re-read.
     pub fn clear_audio_cache(&mut self) {
         self.audio.clear();
+    }
+
+    /// Hand over audio prepared elsewhere, under the key the engine looks it up by (a file's
+    /// path, or a time-stretched copy's key, as `audio_entries` names them).
+    pub fn insert_audio(&mut self, key: &str, data: Arc<AudioData>) {
+        self.audio.insert(key.to_string(), Some(data));
+    }
+
+    /// Every piece of audio the engine has prepared, by key (to hand to another engine).
+    pub fn audio_entries(&self) -> Vec<(String, Arc<AudioData>)> {
+        let mut v: Vec<(String, Arc<AudioData>)> = self.audio.iter().filter_map(|(k, a)| a.clone().map(|a| (k.clone(), a))).collect();
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v
+    }
+
+    /// The audio the project plays that the engine does not have yet: each file with the
+    /// time-stretch a clip plays it at (1 for samplers), once.
+    pub fn missing_audio(&self) -> Vec<(String, f64)> {
+        let have = |k: &str| self.audio.get(k).is_some_and(|a| a.is_some());
+        let mut out: Vec<(String, f64)> = vec![];
+        let mut add = |p: &str, stretch: f64| {
+            let key = if (stretch - 1.0).abs() < 1e-9 { p.to_string() } else { audio_key(p, stretch) };
+            if !have(&key) && !out.iter().any(|(q, s)| q == p && (s - stretch).abs() < 1e-9) {
+                out.push((p.to_string(), stretch));
+            }
+        };
+        for t in &self.project.tracks {
+            for c in &t.clips {
+                if let Some(a) = &c.audio {
+                    add(&a.path, a.stretch);
+                }
+            }
+            for d in t.devices() {
+                for p in d.sample.iter().chain(d.zones.iter().map(|z| &z.path)) {
+                    add(p, 1.0);
+                }
+            }
+        }
+        out
     }
 
     /// Reconcile the runtime graph with a new project snapshot. Devices that still exist keep
