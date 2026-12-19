@@ -153,6 +153,10 @@ daw call render --project <id> '{}'      # writes a WAV and returns loudness, pe
 
 ## What is in it
 
+- **MIDI keyboards and controllers** (Web MIDI: Chrome, Edge, Firefox): found and watched
+  for plugging in and out, they play the selected instrument track (sustain pedal included),
+  and ● records them: with a loop set, pass after pass, each saved as the playhead wraps so the
+  next pass plays it back (overdub), optionally snapped to a grid.
 - **Document and commands**: 23 commands (tracks, devices, clips, notes, automation, sends,
   audio clips). Batches are atomic. Undo is scoped by actor, so a person can undo their own
   edits without undoing an agent's.
@@ -164,9 +168,12 @@ daw call render --project <id> '{}'      # writes a WAV and returns loudness, pe
   WAVs is mapped from the note names and layers in its file names), EQ,
   compressor, reverb, delay, chorus, saturator (4× oversampled), filter, stereo width, gain,
   lookahead limiter.
-- **The engine in the browser** (groundwork, not yet used by the app): the model, commands
-  and engine live in `core/` (crate `daw-core`), which builds natively and for
-  `wasm32-unknown-unknown`. `wasm/` wraps it as a WebAssembly module with no imports at all
+- **The engine in the browser**: notes played live on a MIDI keyboard are heard from the
+  engine running in the browser (about 10 ms from key to sound, instead of the round trip to
+  the server and its audio stream), while the song still streams from the server. It covers
+  built-in instruments and effects; tracks with samples or CLAP plugins go through the server.
+  The model, commands and engine live in `core/` (crate `daw-core`), which builds natively and
+  for `wasm32-unknown-unknown`. `wasm/` wraps it as a WebAssembly module with no imports at all
   (it cannot reach the network, files or the page), with a JavaScript wrapper
   (`wasm/js/engine.js`) and an AudioWorklet (`wasm/js/worklet.js`). Built-in devices only:
   CLAP plugins are native code and stay on the server.

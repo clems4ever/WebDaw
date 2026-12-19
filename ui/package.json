@@ -10,7 +10,9 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "coverage": "vitest run --coverage",
-    "lint": "eslint . --max-warnings 0"
+    "lint": "eslint . --max-warnings 0",
+    "prebuild": "node scripts/engine-assets.mjs",
+    "predev": "node scripts/engine-assets.mjs"
   },
   "dependencies": {
     "@mantine/core": "^9.9.1",
