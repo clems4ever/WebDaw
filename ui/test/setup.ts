@@ -40,7 +40,7 @@ export class FakeAudioContext {
   gains: FakeGain[] = [];
   createGain() { const g = new FakeGain(); this.gains.push(g); return g; }
   closed = false;
-  constructor() { FakeAudioContext.last = this; }
+  constructor(public opts?: AudioContextOptions) { FakeAudioContext.last = this; }
   resume() { return Promise.resolve(); }
   close() { this.closed = true; return Promise.resolve(); }
   createMediaStreamSource() { return new FakeNode(); }

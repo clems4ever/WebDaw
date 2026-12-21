@@ -343,3 +343,26 @@ test('the player never decodes audio itself: a worker prepares it, and taking it
   assert.ok(rms(player.process(4800)) > 0.01);
   for (const e of [ref, player, worker]) e.free();
 });
+
+test('light mode: switched on mid-song it keeps playing from the same place, sounds the same, and costs far less', async () => {
+  const project = JSON.parse(readFileSync(join(DEMO, 'project.json'), 'utf8'));
+  const full = await engine(), light = await engine();
+  light.light(true);
+  for (const e of [full, light]) { e.load(project); e.seek(16 * 3840); e.play(true); e.process(128 * 200); }
+  const cost = (e) => { const t0 = performance.now(); for (let i = 0; i < 1500; i++) e.process(128); return performance.now() - t0; };
+  const [tf, tl] = [cost(full), cost(light)];
+  console.log(`  light mode: ${(tl / tf * 100).toFixed(0)}% of the full engine's time`);
+  assert.ok(tl < tf * 0.8, `light ${tl.toFixed(0)} ms vs full ${tf.toFixed(0)} ms`);
+  // same loudness over a few seconds of the song (light devices: a little more aliasing, nothing else)
+  for (const e of [full, light]) e.seek(16 * 3840);
+  const take = (e) => { const out = new Float32Array(48000 * 4 * 2); for (let at = 0; at < 48000 * 4; at += 128) out.set(e.process(128), at * 2); return out; };
+  const d = Math.abs(db(rms(take(full))) - db(rms(take(light))));
+  assert.ok(d < 0.5, `light mode is ${d.toFixed(2)} dB off`);
+  // switching while playing: the position carries on, and so does the sound
+  const before = full.position();
+  full.light(true);
+  const after = rms(full.process(128 * 40));
+  assert.ok(full.position() > before, 'still moving');
+  assert.ok(after > 0.001, 'still sounding');
+  for (const e of [full, light]) e.free();
+});

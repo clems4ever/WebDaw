@@ -133,6 +133,43 @@ describe('socket', () => {
     expect(posted(node, 'play').at(-1)).toEqual({ type: 'play', on: true });
     expect(posted(node, 'seek').length).toBe(n);
   });
+  test('an engine that cannot keep up switches to its light devices, and phones start with them', async () => {
+    await A.audioOn();
+    let node = engineNode();
+    // a computer: full devices, the smallest buffers
+    expect(node.opts.processorOptions.light).toBe(false);
+    expect(FakeAudioContext.last!.opts?.latencyHint).toBe('interactive');
+    const now = vi.spyOn(performance, 'now');
+    const pos = (time: number, wall: number, playing = true) => { now.mockReturnValue(wall); node.port.onmessage!({ data: { type: 'pos', tick: 0, playing, time } } as MessageEvent); };
+    // the audio clock keeps up with the page's: nothing happens
+    pos(0, 1000); pos(1.5, 2500); pos(3.1, 4100);
+    expect(posted(node, 'light')).toHaveLength(0);
+    // stopped, or the context not running: not measured
+    pos(3.2, 9000, false);
+    FakeAudioContext.last!.state = 'suspended'; pos(3.3, 9100); FakeAudioContext.last!.state = 'running';
+    expect(posted(node, 'light')).toHaveLength(0);
+    // it falls behind (the sound stops for seconds): the light devices, said once, and remembered
+    pos(10, 20000); pos(11, 23500);
+    expect(posted(node, 'light')).toEqual([{ type: 'light', on: true }]);
+    expect(_engine.light).toBe(true);
+    await until(() => notes().some((t) => t.includes('could not play the song in real time')));
+    expect(localStorage.getItem('daw-light-engine')).toBe('1');
+    pos(20, 40000); pos(21, 45000); // already light: no second switch
+    expect(posted(node, 'light')).toHaveLength(1);
+    now.mockRestore();
+    // next time it starts light
+    A.audioOff(); await A.audioOn(); node = engineNode();
+    expect(node.opts.processorOptions.light).toBe(true);
+    // a phone: light devices and bigger buffers from the start
+    localStorage.removeItem('daw-light-engine');
+    const real = window.matchMedia;
+    window.matchMedia = ((q: string) => ({ ...real.call(window, q), matches: q.includes('pointer: coarse') })) as typeof window.matchMedia;
+    try {
+      A.audioOff(); await A.audioOn(); node = engineNode();
+      expect(node.opts.processorOptions.light).toBe(true);
+      expect(FakeAudioContext.last!.opts?.latencyHint).toBe('balanced');
+    } finally { window.matchMedia = real; }
+  });
   test('meters, device readings and missing files come from the engine', async () => {
     await A.audioOn();
     const node = engineNode();
@@ -233,6 +270,15 @@ describe('socket', () => {
     server.emit({ type: 'render_job', id: 'r3', session: 3, from: 0, to: 960, tail: 0, oversample: 1, sample_rate: null, tracks: [], dry_master: false });
     await until(() => server.calls.some((c) => c.song === '/render-jobs/r3'));
     expect(server.calls.find((c) => c.song === '/render-jobs/r3')!.body).toEqual({ error: 'out of memory' });
+    // a job for an edit that has not arrived here yet waits for it, then renders that revision
+    FakeWorker.fail = '';
+    const rev = get().project!.revision, workers = FakeWorker.all.length;
+    server.emit({ type: 'render_job', id: 'r4', session: 3, revision: rev + 1, from: 0, to: 960, tail: 0, oversample: 1, sample_rate: null, tracks: [], dry_master: false });
+    await tick(200);
+    expect(FakeWorker.all.length).toBe(workers);
+    set({ project: { ...get().project!, revision: rev + 1 } });
+    await until(() => server.calls.some((c) => c.song === '/render-jobs/r4'));
+    expect(FakeWorker.all.length).toBe(workers + 1);
   });
   test('without the engine, nothing offers to render', async () => {
     server.engineServed = false;

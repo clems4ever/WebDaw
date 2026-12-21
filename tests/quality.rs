@@ -107,8 +107,9 @@ fn halfband_round_trip_latency() {
     let mut h = Halfband::new(63);
     let lat = h.latency();
     let sig = |i: usize| (i as f64 * 0.05).sin();
-    let out: Vec<f64> = (0..600).map(|i| { let up = h.up(sig(i)); h.down(up) }).collect();
-    let err = (200..600).map(|i| (out[i] - sig(i - lat)).abs()).fold(0.0, f64::max);
+    // both channels at once: the right one carries the inverted signal
+    let out: Vec<[f64; 2]> = (0..600).map(|i| { let up = h.up([sig(i), -sig(i)]); h.down(up) }).collect();
+    let err = (200..600).map(|i| (out[i][0] - sig(i - lat)).abs().max((out[i][1] + sig(i - lat)).abs())).fold(0.0, f64::max);
     assert!(err < 1e-4, "round trip error {err}");
 }
 

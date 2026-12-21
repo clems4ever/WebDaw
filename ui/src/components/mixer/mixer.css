@@ -46,11 +46,15 @@ div.s-out.fixed { display: flex; align-items: center; height: 22px; color: var(-
 
 /* phone: narrower strips, bigger touch targets */
 .mixer.compact { gap: 5px; padding: 6px; }
-.mixer.compact .strip { width: 104px; min-height: 0; padding: 5px 6px 6px; }
+.mixer.compact .strip { width: 84px; min-height: 0; padding: 5px 5px 6px; gap: 5px; }
+.mixer.compact .s-kind { display: none; }
+/* the level on its own line, mute and solo side by side under it */
+.mixer.compact .s-foot { flex-wrap: wrap; justify-content: space-between; row-gap: 4px; }
+.mixer.compact .s-db { flex-basis: 100%; text-align: center; }
 .mixer.compact .s-sends { --rowh: 35px; }
 .mixer.compact .snd { height: 32px; font-size: 11px; }
-.mixer.compact .fd { width: 44px; }
-.mixer.compact .fd .rail::before { left: 20px; }
-.mixer.compact .fd .cap { left: 4px; width: 36px; height: 20px; margin-bottom: -10px; }
-.mixer.compact .strip .mini { width: 32px; height: 32px; font-size: 12px; }
+.mixer.compact .fd { width: 40px; }
+.mixer.compact .fd .rail::before { left: 18px; }
+.mixer.compact .fd .cap { left: 3px; width: 34px; height: 20px; margin-bottom: -10px; }
+.mixer.compact .strip .mini { width: 34px; height: 30px; font-size: 12px; }
 .mixer.compact .strip.add { width: 150px; }

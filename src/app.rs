@@ -234,7 +234,9 @@ impl App {
         let (tx, rx) = mpsc::channel();
         self.jobs.lock().unwrap().insert(id.clone(), tx);
         self.emit(json!({
-            "type": "render_job", "id": id, "session": session,
+            // the revision to render: the editor waits until it has it (an edit just made reaches
+            // it over the socket a moment later; rendering the one before would mislead)
+            "type": "render_job", "id": id, "session": session, "revision": self.project().revision,
             "from": opts.from, "to": opts.to, "tail": opts.tail, "oversample": opts.oversample,
             "sample_rate": opts.sample_rate, "tracks": opts.tracks, "dry_master": opts.dry_master,
         }));

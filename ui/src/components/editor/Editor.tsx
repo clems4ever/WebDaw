@@ -46,7 +46,7 @@ export function Editor({ pid }: { pid: string }) {
   const ready = useDaw((s) => s.pid === pid && !!s.project);
   const sharing = useDaw((s) => s.sharing);
   const [error, setError] = useState<{ message: string; missing: boolean } | null>(null);
-  useEffect(() => { set({ mobile, headerW: mobile ? 132 : 250 }); }, [mobile]);
+  useEffect(() => { set({ mobile, headerW: mobile ? 84 : 250 }); }, [mobile]);
   useEffect(() => {
     let alive = true;
     setError(null);

@@ -16,7 +16,10 @@ import {
   rulerRelease, scrollTimeline, seek, selClips, selectClip, selectOnlyClip, selectTrack, setTab, snapTick, splitClip, T, toggleClipMute, toggleClipSelected, tx, wheelTime, xt, zoomTimeline,
 } from '../../state/actions';
 
-export const ROW = 56, RULER = 24;
+export const RULER = 24;
+/** Height of a track's row: smaller on a phone, where the screen is short. */
+export const rowHeight = (mobile: boolean) => (mobile ? 44 : 56);
+const rowH = () => rowHeight(get().mobile);
 
 type ClipDrag = { kind: 'clip'; clip: string; mode: 'move' | 'resize' | 'trim'; x0: number; y0: number; orig: Clip; start: number; length: number; row: number; row0: number; moved: boolean; audio: boolean; pointer: number; group: Clip[] };
 type RulerDrag = { kind: 'ruler'; t0: number; t1: number; x0: number; moved: boolean; pointer: number };
@@ -34,20 +37,21 @@ export function Timeline({ scroller }: { scroller: React.RefObject<HTMLDivElemen
   const drag = useRef<Drag>(null);
   const slip = useRef<Slip | null>(null);
   const tracksLen = useDaw((s) => s.project!.tracks.length);
+  useDaw((s) => s.mobile); // the row height follows the layout
 
   useEffect(() => { registerArrangeWidth(() => wrap.current?.clientWidth || 800); }, []);
 
   // ------------------------------------------------------------------- draw
   const draw = () => {
     const s = get(), p = s.project, c = cv.current, w0 = wrap.current; if (!p || !c || !w0) return;
-    const w = w0.clientWidth, h = RULER + p.tracks.length * ROW; if (!w) return;
+    const w = w0.clientWidth, h = RULER + p.tracks.length * rowH(); if (!w) return;
     const g = sizeCanvas(c, w, h); const m = meter(p); const ppb = s.view.ppb; const d = drag.current;
     g.fillStyle = C.bg; g.fillRect(0, 0, w, h);
     // lanes
     p.tracks.forEach((t, i) => {
-      const y = RULER + i * ROW;
-      if (t.id === s.sel.track) { g.fillStyle = C.laneSel; g.fillRect(0, y, w, ROW); }
-      g.fillStyle = C.laneLine; g.fillRect(0, y + ROW - 1, w, 1);
+      const y = RULER + i * rowH();
+      if (t.id === s.sel.track) { g.fillStyle = C.laneSel; g.fillRect(0, y, w, rowH()); }
+      g.fillStyle = C.laneLine; g.fillRect(0, y + rowH() - 1, w, 1);
     });
     // grid: bars, and beats when there is room
     const firstBar = Math.max(0, Math.floor(xt(0) / m.bar)), lastBar = Math.ceil(xt(w) / m.bar);
@@ -85,7 +89,7 @@ export function Timeline({ scroller }: { scroller: React.RefObject<HTMLDivElemen
       if (major) { g.fillStyle = C.dim; g.fillText(String(b + 1), x + 5, RULER / 2 - 1); }
     }
     // clips
-    const ch = ROW - 9, band = 15, picked = selClips();
+    const ch = rowH() - 9, band = 15, picked = selClips();
     p.tracks.forEach((t, i) => {
       for (const clip of t.clips) {
         let start = clip.start, length = clip.length, row = i;
@@ -96,7 +100,7 @@ export function Timeline({ scroller }: { scroller: React.RefObject<HTMLDivElemen
         const shift = cd && cd.mode === 'trim' ? start - clip.start : 0;
         const x0 = Math.round(tx(start)) + 0.5, x1 = Math.round(tx(start + length)) - 0.5;
         if (x1 < 0 || x0 > w) continue;
-        const cw = Math.max(2, x1 - x0), cy = RULER + row * ROW + 4, col = t.color || C.clipFallback;
+        const cw = Math.max(2, x1 - x0), cy = RULER + row * rowH() + 4, col = t.color || C.clipFallback;
         const selected = picked.has(clip.id);
         g.globalAlpha = t.mute || clip.muted ? 0.38 : 1;
         g.save(); g.beginPath(); g.roundRect(x0, cy, cw, ch, 4); g.clip();
@@ -162,7 +166,7 @@ export function Timeline({ scroller }: { scroller: React.RefObject<HTMLDivElemen
 
   // -------------------------------------------------------------- hit test
   const hitAt = (x: number, y: number, touch: boolean): Hit => {
-    const p = get().project!; const row = Math.floor((y - RULER) / ROW); const t = p.tracks[row];
+    const p = get().project!; const row = Math.floor((y - RULER) / rowH()); const t = p.tracks[row];
     if (!t || y < RULER) return { row, t: null, clip: null, edge: false, head: false };
     const tick = xt(x), zone = touch ? 16 : 7;
     const clip = [...t.clips].reverse().find((c) => tick >= c.start && tick < c.start + c.length) || null;
@@ -256,7 +260,7 @@ export function Timeline({ scroller }: { scroller: React.RefObject<HTMLDivElemen
       if (d.mode === 'move') {
         // the grabbed clip snaps; the rest of the selection keeps its distance from it and stays on its tracks
         d.start = Math.max(snapTick(d.orig.start + dt, dragSnap(e)), d.orig.start - Math.min(d.orig.start, ...d.group.map((q) => q.start)));
-        const row = Math.max(0, Math.min(p.tracks.length - 1, Math.floor((y - RULER) / ROW)));
+        const row = Math.max(0, Math.min(p.tracks.length - 1, Math.floor((y - RULER) / rowH())));
         d.row = !d.group.length && p.tracks[row].kind === (d.audio ? 'audio' : 'instrument') ? row : d.row0;
       } else if (d.mode === 'trim') {
         // the left edge moves, the content and the end stay; an audio clip cannot start before its file
@@ -386,7 +390,7 @@ export function Timeline({ scroller }: { scroller: React.RefObject<HTMLDivElemen
   });
 
   return (
-    <div ref={wrap} style={{ flex: 1, position: 'relative', minWidth: 0, minHeight: RULER + tracksLen * ROW }}>
+    <div ref={wrap} style={{ flex: 1, position: 'relative', minWidth: 0, minHeight: RULER + tracksLen * rowH() }}>
       <canvas ref={cv} className="gesture" />
     </div>
   );

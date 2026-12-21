@@ -7,7 +7,7 @@ import { askText, confirm, errMsg, toast } from '../lib/ui';
 import { binary, client, ok } from '../api/client';
 import { bumpRedraw, emitReconnect, get, live, nkey, set } from './store';
 import { midiRecording, startMidiRecord, stopMidiRecord } from './midi';
-import { engineNote, enginePanic, engineTransport, exportWav, followTransport, heardTick, mySession, noteRoundTrip, offerToRender, relayedNote, renderJob, setSession, startEngine, stopEngine } from './engine';
+import { engineNote, enginePanic, engineTransport, exportWav, followTransport, heardTick, latencyHint, mySession, noteRoundTrip, offerToRender, relayedNote, renderJob, setSession, startEngine, stopEngine } from './engine';
 
 // ---------------------------------------------------------------- lookups
 export const project = () => get().project;
@@ -184,7 +184,7 @@ async function startAudio() {
     let ctx: AudioContext | null = null;
     try {
       const p = get().project; if (!p) return;
-      ctx = new AudioContext({ sampleRate: p.sample_rate, latencyHint: 'interactive' });
+      ctx = new AudioContext({ sampleRate: p.sample_rate, latencyHint: latencyHint() });
       // the listening volume sits between the engine and the speakers
       const gain = ctx.createGain();
       gain.gain.value = monitorGain();

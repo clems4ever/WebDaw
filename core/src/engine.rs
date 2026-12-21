@@ -5,8 +5,8 @@
 //! evaluated once per block (at most 64 samples) and ramped.
 
 use crate::dsp::*;
-use crate::effects::{create_effect, Effect, FxCtx};
-use crate::instruments::{create_instrument, sinc_table, AudioData, Instrument};
+use crate::effects::{create_effect_with, Effect, FxCtx};
+use crate::instruments::{create_instrument_with, sinc_table, AudioData, Instrument};
 use crate::model::*;
 use crate::time::PPQ;
 use std::collections::HashMap;
@@ -211,6 +211,9 @@ pub struct Engine {
     /// time-stretch here. Set in the browser's audio thread, where that work would stall playback
     /// for seconds; a worker prepares the audio instead (see `missing_audio`).
     pub prepared_only: bool,
+    /// Lighter devices (no synth oversampling, 2x saturator) for machines that cannot keep up.
+    /// Set before the project is synced: devices are created with it.
+    pub light: bool,
     live: Vec<(String, u8, u8, bool)>,
     /// Processing order grouped into levels of mutually independent tracks.
     levels: Vec<Vec<usize>>,
@@ -241,6 +244,7 @@ impl Engine {
             chase: false,
             audio: HashMap::new(),
             prepared_only: false,
+            light: false,
             live: vec![],
             levels: vec![],
             total_latency: 0,
@@ -535,7 +539,7 @@ impl Engine {
                     if !keep {
                         let seed = hash_str(&d.id);
                         rt.inst = None; // let the old plugin process go before starting the new one
-                        rt.inst = create_instrument(&d.kind, sr, seed).map(|dev| RtInst { id: d.id.clone(), kind: d.kind.clone(), dev, state: d.state.clone(), sample: None, zones: vec![], tap: None });
+                        rt.inst = create_instrument_with(&d.kind, sr, seed, self.light).map(|dev| RtInst { id: d.id.clone(), kind: d.kind.clone(), dev, state: d.state.clone(), sample: None, zones: vec![], tap: None });
                         if let (Some(inst), Some(bytes)) = (rt.inst.as_mut(), self.load_state(d)) {
                             inst.dev.set_state(&bytes);
                         }
@@ -581,7 +585,7 @@ impl Engine {
             for d in &pt.effects {
                 let mut fx = match old_fx.iter().position(|f| f.id == d.id && f.kind == d.kind && f.state == d.state) {
                     Some(i) => old_fx.swap_remove(i),
-                    None => match create_effect(&d.kind, sr) {
+                    None => match create_effect_with(&d.kind, sr, self.light) {
                         Some(mut dev) => {
                             if let Some(bytes) = self.load_state(d) {
                                 dev.set_state(&bytes);
