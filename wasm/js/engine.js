@@ -164,6 +164,8 @@ export class DawEngine {
   /** Play only audio handed over with importAudio: never decode, resample or stretch (the
    *  player in the audio thread, which must not stop for seconds to do that). */
   preparedOnly(on) { this.x.daw_prepared_only(this.s, on ? 1 : 0); }
+  /** Lighter devices (about half the CPU, a little more aliasing) for machines that cannot keep up. */
+  light(on) { this.x.daw_light(this.s, on ? 1 : 0); }
 
   /** The audio the project plays that this engine lacks: [{path, stretch}]. */
   missingAudio() {

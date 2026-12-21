@@ -33,6 +33,7 @@ pub struct Session {
     peaks: std::collections::BTreeMap<String, [f64; 2]>,
     /// Use only audio handed over with `import_audio` (the player in the audio thread).
     prepared_only: bool,
+    light: bool,
     /// Audio handed over, kept for every rebuilt graph.
     imported: std::collections::HashMap<String, Arc<AudioData>>,
     /// Audio exported by `export_audio`, until the next export.
@@ -42,7 +43,7 @@ pub struct Session {
 impl Session {
     pub fn new(sr: f64) -> Session {
         let files = Arc::new(Memory::new());
-        Session { sr, engine: Engine::with_files(sr, files.clone()), files, project: None, stale: false, frames: vec![], out: vec![], text: String::new(), peaks: Default::default(), prepared_only: false, imported: Default::default(), export: vec![] }
+        Session { sr, engine: Engine::with_files(sr, files.clone()), files, project: None, stale: false, frames: vec![], out: vec![], text: String::new(), peaks: Default::default(), prepared_only: false, light: false, imported: Default::default(), export: vec![] }
     }
 
     pub fn add_file(&mut self, path: &str, bytes: Vec<u8>) {
@@ -87,13 +88,15 @@ impl Session {
         let Some(p) = self.project.clone() else { return };
         let mut e = Engine::with_files(self.sr, self.files.clone());
         e.prepared_only = self.prepared_only;
+        e.light = self.light;
         for (k, a) in &self.imported {
             e.insert_audio(k, a.clone());
         }
         e.loop_range = self.engine.loop_range;
         e.sync(p);
         e.pos = self.engine.pos;
-        e.playing = self.engine.playing;
+        // the new devices start silent: notes already sounding here are started again (chased)
+        e.set_playing(self.engine.playing);
         self.engine = e;
     }
 
@@ -102,6 +105,16 @@ impl Session {
             self.rebuild();
         }
         &mut self.engine
+    }
+
+    /// Lighter devices for machines that cannot keep up (see `Engine::light`). The devices are
+    /// rebuilt with it: what is sounding stops, and plays on from the same position.
+    pub fn set_light(&mut self, on: bool) {
+        if self.light != on {
+            self.light = on;
+            self.engine.light = on;
+            self.stale = true;
+        }
     }
 
     /// Only play audio handed over with `import_audio`: never decode, resample or stretch here.
@@ -291,6 +304,16 @@ pub unsafe extern "C" fn daw_project(s: *mut Session) -> usize {
 #[no_mangle]
 pub unsafe extern "C" fn daw_prepared_only(s: *mut Session, on: i32) {
     session(s).set_prepared_only(on != 0);
+}
+
+/// Light mode (on = 1): about half the CPU for a little more aliasing, for devices that cannot
+/// play the song in real time.
+///
+/// # Safety
+/// `s` from `daw_new`.
+#[no_mangle]
+pub unsafe extern "C" fn daw_light(s: *mut Session, on: i32) {
+    session(s).set_light(on != 0);
 }
 
 /// Put the audio the project plays but the engine lacks, as JSON [{"path","stretch"}], in

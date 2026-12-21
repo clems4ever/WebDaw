@@ -78,9 +78,23 @@ describe('track headers', () => {
     await until(() => server.lastCommand()?.volume_db === -20);
   });
   test('compact headers on a phone', async () => {
-    set({ mobile: true, headerW: 132 });
+    expect(document.querySelector('.arr-foot')).toBeTruthy();
+    expect(document.querySelector('.th-add')).toBeNull();
+    set({ mobile: true, headerW: 84 });
     await until(() => !document.querySelector('.th .mantine-Slider-root'));
     expect(document.querySelector('.th .kind')).toBeNull();
+    // shorter rows; no footer (pinch zooms, a swipe scrolls): adding a track sits under the tracks
+    expect(document.querySelector<HTMLElement>('.th')!.style.height).toBe('44px');
+    expect(document.querySelector('.arr-foot')).toBeNull();
+    const add = document.querySelector<HTMLButtonElement>('.th-add button')!;
+    add.click();
+    const synth = await until(() => [...document.querySelectorAll<HTMLElement>('.mantine-Menu-item')].find((b) => b.textContent === 'Synth'));
+    synth.click();
+    await until(() => server.lastCommand()?.cmd === 'add_track');
+    // the timeline's rows follow: a tap on the second row lands on the second track
+    await until(() => cv().clientHeight > 0);
+    await drag(cv(), at(cv(), px(30000), RULER + 44 + 20), at(cv(), px(30000), RULER + 44 + 20), { steps: 0 });
+    expect(get().sel.track).toBe(get().project!.tracks[1].id);
   });
 });
 

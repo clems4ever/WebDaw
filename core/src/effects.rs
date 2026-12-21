@@ -29,13 +29,18 @@ pub trait Effect: Send + Sync {
 }
 
 pub fn create_effect(kind: &str, sr: f64) -> Option<Box<dyn Effect>> {
+    create_effect_with(kind, sr, false)
+}
+
+/// As `create_effect`; `light` lowers the saturator's oversampling from 4x to 2x.
+pub fn create_effect_with(kind: &str, sr: f64, light: bool) -> Option<Box<dyn Effect>> {
     Some(match kind {
         "eq" => Box::new(Eq::new(sr)),
         "compressor" => Box::new(Compressor::new(sr)),
         "reverb" => Box::new(Reverb::new(sr)),
         "delay" => Box::new(Delay::new(sr)),
         "chorus" => Box::new(Chorus::new(sr)),
-        "saturator" => Box::new(Saturator::new()),
+        "saturator" => Box::new(Saturator::new(light)),
         "limiter" => Box::new(Limiter::new(sr)),
         "filter" => Box::new(FilterFx::new(sr)),
         "width" => Box::new(Width::new(sr)),
@@ -382,7 +387,7 @@ impl Effect for Reverb {
             let mut outs = [0.0; FDN];
             let mut sum = 0.0;
             for i in 0..FDN {
-                let m = if i < 2 { (self.lfo + i as f64 * PI / 2.0).sin() * mod_depth } else { 0.0 };
+                let m = if i < 2 { sin(self.lfo + i as f64 * PI / 2.0) * mod_depth } else { 0.0 };
                 let o = self.lines[i].read_frac(self.lens[i] + m);
                 let o = self.damp[i].lp(o) * self.gains[i];
                 outs[i] = o;
@@ -561,9 +566,9 @@ impl Effect for Chorus {
             let mut wet = [0.0; 2];
             // three taps per channel, 120 degrees apart, opposite phase between channels
             for k in 0..3 {
-                let ph = 2.0 * PI * (self.phase + k as f64 / 3.0);
-                wet[0] += self.lines[0].read_frac(base + depth * ph.sin());
-                wet[1] += self.lines[1].read_frac(base + depth * (ph + PI * 0.5).sin());
+                let ph = self.phase + k as f64 / 3.0;
+                wet[0] += self.lines[0].read_frac(base + depth * sin_turns(ph));
+                wet[1] += self.lines[1].read_frac(base + depth * sin_turns(ph + 0.25));
             }
             f[0] = f[0] * (1.0 - self.mix * 0.5) + wet[0] / 3.0 * self.mix;
             f[1] = f[1] * (1.0 - self.mix * 0.5) + wet[1] / 3.0 * self.mix;
@@ -584,25 +589,28 @@ pub struct Saturator {
     mode: usize,
     mix: f64,
     output: f64,
-    outer: [Halfband; 2],
-    inner: [Halfband; 2],
+    outer: Halfband,
+    inner: Halfband,
     dry: [DelayLine; 2],
+    /// 2x only (light mode): the inner stage is skipped
+    light: bool,
 }
 
 const SAT_OUTER: usize = 63;
 const SAT_INNER: usize = 33;
 
 impl Saturator {
-    fn new() -> Saturator {
+    fn new(light: bool) -> Saturator {
         let lat = (SAT_OUTER - 1) / 2 + (SAT_INNER - 1) / 4;
         Saturator {
             drive: 6.0,
             mode: 0,
             mix: 1.0,
             output: 0.0,
-            outer: [Halfband::new(SAT_OUTER), Halfband::new(SAT_OUTER)],
-            inner: [Halfband::new(SAT_INNER), Halfband::new(SAT_INNER)],
+            outer: Halfband::new(SAT_OUTER),
+            inner: Halfband::new(SAT_INNER),
             dry: [DelayLine::new(lat + 2), DelayLine::new(lat + 2)],
+            light,
         }
     }
 
@@ -617,17 +625,18 @@ impl Saturator {
             2 => x.clamp(-1.0, 1.0),
             3 => {
                 // asymmetric "tube": even harmonics
-                let y = (x + 0.2).tanh() - 0.2f64.tanh();
+                let y = tanh(x + 0.2) - 0.2f64.tanh();
                 y * 1.05
             }
-            _ => x.tanh(),
+            _ => tanh(x),
         }
     }
 }
 
 impl Effect for Saturator {
     fn reset(&mut self) {
-        self.outer.iter_mut().chain(self.inner.iter_mut()).for_each(|h| h.clear());
+        self.outer.clear();
+        self.inner.clear();
         self.dry.iter_mut().for_each(|d| d.clear());
     }
 
@@ -641,31 +650,39 @@ impl Effect for Saturator {
         }
     }
 
-    #[allow(clippy::needless_range_loop)] // parallel per-channel / per-line arrays are indexed together
     fn process(&mut self, buf: &mut [Frame], _ctx: &FxCtx) {
         let pre = db_to_gain(self.drive);
         let post = db_to_gain(self.output) / pre.max(1.0).powf(0.6);
         let lat = self.latency();
+        let mode = self.mode;
+        let shape = |x: Frame| [Self::shape(mode, x[0] * pre), Self::shape(mode, x[1] * pre)];
         for f in buf.iter_mut() {
-            for ch in 0..2 {
-                let x = f[ch];
-                let two = self.outer[ch].up(x);
-                let mut down2 = [0.0; 2];
+            let x = *f;
+            let two = self.outer.up(x);
+            let mut down2 = [[0.0; 2]; 2];
+            if self.light {
+                down2 = [shape(two[0]), shape(two[1])];
+            } else {
                 for (j, s) in two.iter().enumerate() {
-                    let four = self.inner[ch].up(*s);
-                    let shaped = [Self::shape(self.mode, four[0] * pre), Self::shape(self.mode, four[1] * pre)];
-                    down2[j] = self.inner[ch].down(shaped);
+                    let four = self.inner.up(*s);
+                    down2[j] = self.inner.down([shape(four[0]), shape(four[1])]);
                 }
-                let wet = self.outer[ch].down(down2) * post;
-                self.dry[ch].write(x);
+            }
+            let wet = self.outer.down(down2);
+            for ch in 0..2 {
+                self.dry[ch].write(x[ch]);
                 let dry = self.dry[ch].read(lat + 1);
-                f[ch] = dry * (1.0 - self.mix) + wet * self.mix;
+                f[ch] = dry * (1.0 - self.mix) + wet[ch] * post * self.mix;
             }
         }
     }
 
     fn latency(&self) -> usize {
-        (SAT_OUTER - 1) / 2 + (SAT_INNER - 1) / 4
+        if self.light {
+            (SAT_OUTER - 1) / 2
+        } else {
+            (SAT_OUTER - 1) / 2 + (SAT_INNER - 1) / 4
+        }
     }
 }
 

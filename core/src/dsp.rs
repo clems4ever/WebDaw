@@ -9,7 +9,7 @@ pub fn db_to_gain(db: f64) -> f64 {
     if db <= -120.0 {
         0.0
     } else {
-        10f64.powf(db / 20.0)
+        exp2(db * (std::f64::consts::LOG2_10 / 20.0))
     }
 }
 
@@ -18,13 +18,110 @@ pub fn gain_to_db(g: f64) -> f64 {
     if g <= 1e-9 {
         -180.0
     } else {
-        20.0 * g.log10()
+        log2(g) * (20.0 / std::f64::consts::LOG2_10)
     }
 }
 
 #[inline]
 pub fn midi_to_hz(p: f64) -> f64 {
-    440.0 * 2f64.powf((p - 69.0) / 12.0)
+    440.0 * exp2((p - 69.0) / 12.0)
+}
+
+// ------------------------------------------------------------- fast math
+//
+// In WebAssembly `f64::sin`, `exp`, `ln`, `powf` and `tanh` are software routines (there is no
+// instruction for them), and the engine calls some of them for every sample of every voice and
+// compressor. These are short polynomials, accurate to about 1e-10 (some 200 dB down: nothing
+// anyone can hear), and several times cheaper there.
+
+/// 2^x.
+#[inline]
+pub fn exp2(x: f64) -> f64 {
+    if x < -1020.0 {
+        return 0.0;
+    }
+    if x > 1020.0 {
+        return f64::INFINITY;
+    }
+    let i = x.round();
+    // 2^f = e^(f ln 2) with |f ln 2| <= 0.347: a degree-9 Taylor series is within 2e-11
+    let y = (x - i) * std::f64::consts::LN_2;
+    let p = 1.0
+        + y * (1.0
+            + y * (1.0 / 2.0
+                + y * (1.0 / 6.0
+                    + y * (1.0 / 24.0
+                        + y * (1.0 / 120.0 + y * (1.0 / 720.0 + y * (1.0 / 5040.0 + y * (1.0 / 40320.0 + y * (1.0 / 362880.0)))))))));
+    p * f64::from_bits(((i as i64 + 1023) as u64) << 52)
+}
+
+/// e^x.
+#[inline]
+pub fn exp(x: f64) -> f64 {
+    exp2(x * std::f64::consts::LOG2_E)
+}
+
+/// log2(x) for a positive, finite x.
+#[inline]
+pub fn log2(x: f64) -> f64 {
+    if x <= 0.0 || !x.is_normal() {
+        return x.log2();
+    }
+    let bits = x.to_bits();
+    let mut e = ((bits >> 52) & 0x7ff) as i64 - 1023;
+    let mut m = f64::from_bits((bits & 0x000f_ffff_ffff_ffff) | 0x3ff0_0000_0000_0000);
+    if m > std::f64::consts::SQRT_2 {
+        m *= 0.5;
+        e += 1;
+    }
+    // ln m = 2 atanh(s), |s| <= 0.172: the series to s^15 is within 1e-13
+    let s = (m - 1.0) / (m + 1.0);
+    let z = s * s;
+    let ln = 2.0 * s * (1.0 + z * (1.0 / 3.0 + z * (1.0 / 5.0 + z * (1.0 / 7.0 + z * (1.0 / 9.0 + z * (1.0 / 11.0 + z * (1.0 / 13.0 + z * (1.0 / 15.0))))))));
+    e as f64 + ln * std::f64::consts::LOG2_E
+}
+
+/// sin(2 pi t), t in turns (any value).
+#[inline]
+pub fn sin_turns(t: f64) -> f64 {
+    let mut x = t - t.round(); // [-0.5, 0.5]
+    // sin(pi - a) = sin(a): fold onto [-0.25, 0.25] turns
+    if x > 0.25 {
+        x = 0.5 - x;
+    } else if x < -0.25 {
+        x = -0.5 - x;
+    }
+    // |z| <= pi/2: Taylor to z^15 is within 1e-12
+    let z = x * (2.0 * PI);
+    let z2 = z * z;
+    z * (1.0
+        + z2 * (-1.0 / 6.0
+            + z2 * (1.0 / 120.0
+                + z2 * (-1.0 / 5040.0
+                    + z2 * (1.0 / 362880.0 + z2 * (-1.0 / 39916800.0 + z2 * (1.0 / 6227020800.0 + z2 * (-1.0 / 1307674368000.0))))))))
+}
+
+/// sin(x), x in radians.
+#[inline]
+pub fn sin(x: f64) -> f64 {
+    sin_turns(x * (0.5 / PI))
+}
+
+/// tanh(x).
+#[inline]
+pub fn tanh(x: f64) -> f64 {
+    if x.abs() < 1e-4 {
+        // exp's relative error would dominate the tiny difference below; the series is exact here
+        return x - x * x * x / 3.0;
+    }
+    if x > 20.0 {
+        return 1.0;
+    }
+    if x < -20.0 {
+        return -1.0;
+    }
+    let e = exp2(x * (2.0 * std::f64::consts::LOG2_E));
+    (e - 1.0) / (e + 1.0)
 }
 
 /// Deterministic noise source (xorshift64*), uniform in [-1, 1).
@@ -114,7 +211,7 @@ impl Osc {
                 self.tri = self.tri * (1.0 - 0.25 * dt) + 4.0 * dt * sq;
                 self.tri
             }
-            Wave::Sine => (2.0 * PI * t).sin(),
+            Wave::Sine => sin_turns(t),
         };
         self.phase += dt;
         if self.phase >= 1.0 {
@@ -173,7 +270,8 @@ impl Svf {
     #[inline]
     pub fn set(&mut self, freq: f64, q: f64, sr: f64) {
         let f = freq.clamp(10.0, sr * 0.49);
-        let g = (PI * f / sr).tan();
+        let t = 0.5 * f / sr; // pi f / sr, in turns
+        let g = sin_turns(t) / sin_turns(t + 0.25);
         self.k = 1.0 / q.max(0.05);
         self.a1 = 1.0 / (1.0 + g * (g + self.k));
         self.a2 = g * self.a1;
@@ -205,6 +303,15 @@ impl Svf {
     pub fn reset(&mut self) {
         self.ic1 = 0.0;
         self.ic2 = 0.0;
+    }
+
+    /// Take another filter's settings (as `set` gave it), keeping this one's state.
+    #[inline]
+    pub fn set_like(&mut self, other: &Svf) {
+        self.a1 = other.a1;
+        self.a2 = other.a2;
+        self.a3 = other.a3;
+        self.k = other.k;
     }
 }
 
@@ -515,11 +622,11 @@ pub fn lowpass_fir(len: usize, fc: f64, beta: f64) -> Vec<f64> {
     h
 }
 
-/// Newest-first history with a mirrored buffer, so the last `len` samples are always one
-/// contiguous slice (no wrap-around checks in the inner loop).
+/// Newest-first history of stereo frames with a mirrored buffer, so the last `len` frames are
+/// always one contiguous slice (no wrap-around checks in the inner loop).
 #[derive(Clone)]
 struct Ring {
-    buf: Vec<f64>,
+    buf: Vec<Frame>,
     pos: usize,
     len: usize,
 }
@@ -527,49 +634,113 @@ struct Ring {
 impl Ring {
     fn new(len: usize) -> Ring {
         let len = len.max(1);
-        Ring { buf: vec![0.0; len * 2], pos: 0, len }
+        Ring { buf: vec![[0.0; 2]; len * 2], pos: 0, len }
     }
     #[inline]
-    fn push(&mut self, x: f64) {
+    fn push(&mut self, x: Frame) {
         self.pos = if self.pos == 0 { self.len - 1 } else { self.pos - 1 };
         self.buf[self.pos] = x;
         self.buf[self.pos + self.len] = x;
     }
-    /// `slice()[j]` is the sample pushed `j` pushes ago.
+    /// `slice()[j]` is the frame pushed `j` pushes ago.
     #[inline]
-    fn slice(&self) -> &[f64] {
+    fn slice(&self) -> &[Frame] {
         &self.buf[self.pos..self.pos + self.len]
     }
 }
 
-/// One polyphase branch of the half-band filter: either a full set of taps or, for the branch
-/// that only contains the centre tap, a single delayed multiply.
+/// One polyphase branch of the half-band filter: for the branch that only holds the centre tap,
+/// a single delayed multiply; otherwise its taps, which are symmetric (the filter is linear
+/// phase), so mirrored samples are added first and each tap multiplies once for both.
 #[derive(Clone)]
 enum Branch {
-    Dense(Vec<f64>),
     Single(usize, f64),
+    /// first half of the taps, and the branch length
+    Folded(Vec<f64>, usize),
 }
 
 impl Branch {
     fn new(taps: Vec<f64>) -> Branch {
         let nz: Vec<usize> = taps.iter().enumerate().filter(|(_, t)| t.abs() > 1e-13).map(|(i, _)| i).collect();
         if nz.len() == 1 {
-            Branch::Single(nz[0], taps[nz[0]])
-        } else {
-            Branch::Dense(taps)
+            return Branch::Single(nz[0], taps[nz[0]]);
         }
+        let n = taps.len();
+        debug_assert!((0..n).all(|k| (taps[k] - taps[n - 1 - k]).abs() < 1e-12), "half-band branch taps are symmetric");
+        Branch::Folded(taps[..n.div_ceil(2)].to_vec(), n)
     }
     #[inline]
-    fn dot(&self, hist: &[f64]) -> f64 {
+    fn dot(&self, hist: &[Frame]) -> Frame {
         match self {
-            Branch::Single(i, t) => hist[*i] * t,
-            Branch::Dense(taps) => taps.iter().zip(hist.iter()).map(|(a, b)| a * b).sum(),
+            Branch::Single(i, t) => [hist[*i][0] * t, hist[*i][1] * t],
+            Branch::Folded(half, n) => folded_dot(half, *n, hist),
         }
     }
 }
 
-/// A 2x up/down sampler pair built on one half-band FIR, evaluated in polyphase form
-/// (half of a half-band filter's taps are zero, so each output costs about len/2 multiplies).
+/// `sum_k half[k] * (hist[k] + hist[n-1-k])` (plus the middle tap when `n` is odd), per channel.
+#[inline]
+fn folded_dot(half: &[f64], n: usize, hist: &[Frame]) -> Frame {
+    let hist = &hist[..n];
+    let pairs = n / 2;
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        // both channels in one 128-bit lane pair, two running sums so the adds overlap
+        use core::arch::wasm32::*;
+        let ld = |f: &Frame| f64x2(f[0], f[1]);
+        let mut acc0 = f64x2_splat(0.0);
+        let mut acc1 = f64x2_splat(0.0);
+        let mut k = 0;
+        while k + 2 <= pairs {
+            let s0 = f64x2_add(ld(&hist[k]), ld(&hist[n - 1 - k]));
+            let s1 = f64x2_add(ld(&hist[k + 1]), ld(&hist[n - 2 - k]));
+            acc0 = f64x2_add(acc0, f64x2_mul(f64x2_splat(half[k]), s0));
+            acc1 = f64x2_add(acc1, f64x2_mul(f64x2_splat(half[k + 1]), s1));
+            k += 2;
+        }
+        if k < pairs {
+            let s0 = f64x2_add(ld(&hist[k]), ld(&hist[n - 1 - k]));
+            acc0 = f64x2_add(acc0, f64x2_mul(f64x2_splat(half[k]), s0));
+        }
+        if n % 2 == 1 {
+            acc1 = f64x2_add(acc1, f64x2_mul(f64x2_splat(half[pairs]), ld(&hist[pairs])));
+        }
+        let acc = f64x2_add(acc0, acc1);
+        [f64x2_extract_lane::<0>(acc), f64x2_extract_lane::<1>(acc)]
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    {
+        let mut l = [0.0; 2];
+        let mut r = [0.0; 2];
+        let mut k = 0;
+        while k + 2 <= pairs {
+            for j in 0..2 {
+                let t = half[k + j];
+                let a = hist[k + j];
+                let b = hist[n - 1 - k - j];
+                l[j] += t * (a[0] + b[0]);
+                r[j] += t * (a[1] + b[1]);
+            }
+            k += 2;
+        }
+        if k < pairs {
+            let a = hist[k];
+            let b = hist[n - 1 - k];
+            l[0] += half[k] * (a[0] + b[0]);
+            r[0] += half[k] * (a[1] + b[1]);
+        }
+        if n % 2 == 1 {
+            let m = hist[pairs];
+            l[1] += half[pairs] * m[0];
+            r[1] += half[pairs] * m[1];
+        }
+        [l[0] + l[1], r[0] + r[1]]
+    }
+}
+
+/// A stereo 2x up/down sampler pair built on one half-band FIR, evaluated in polyphase form
+/// (half of a half-band filter's taps are zero, so each output costs about len/2 multiplies, and
+/// folding the symmetric taps halves that again). Both channels go through in one pass.
 #[derive(Clone)]
 pub struct Halfband {
     len: usize,
@@ -593,7 +764,9 @@ impl Halfband {
 
     /// Forget the signal (silence), keeping the filter.
     pub fn clear(&mut self) {
-        *self = Halfband::new(self.len);
+        for r in [&mut self.up_hist, &mut self.down_even, &mut self.down_odd] {
+            r.buf.iter_mut().for_each(|f| *f = [0.0; 2]);
+        }
     }
 
     pub fn latency(&self) -> usize {
@@ -601,21 +774,22 @@ impl Halfband {
     }
 
     #[inline]
-    pub fn up(&mut self, x: f64) -> [f64; 2] {
+    pub fn up(&mut self, x: Frame) -> [Frame; 2] {
         // zero-stuffed input with gain 2: the first output sees the even taps, the second the odd
-        self.up_hist.push(x * 2.0);
+        self.up_hist.push([x[0] * 2.0, x[1] * 2.0]);
         let h = self.up_hist.slice();
         [self.even.dot(h), self.odd.dot(h)]
     }
 
     #[inline]
-    pub fn down(&mut self, x: [f64; 2]) -> f64 {
+    pub fn down(&mut self, x: [Frame; 2]) -> Frame {
         // Output is taken on the even sample so the round trip delay is a whole number of
         // low-rate samples. Even taps meet even-time samples, odd taps meet odd-time samples.
         self.down_even.push(x[0]);
-        let y = self.even.dot(self.down_even.slice()) + self.odd.dot(self.down_odd.slice());
+        let a = self.even.dot(self.down_even.slice());
+        let b = self.odd.dot(self.down_odd.slice());
         self.down_odd.push(x[1]);
-        y
+        [a[0] + b[0], a[1] + b[1]]
     }
 }
 

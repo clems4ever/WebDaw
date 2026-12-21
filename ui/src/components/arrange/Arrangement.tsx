@@ -9,7 +9,7 @@ import { askValue, toast } from '../../lib/ui';
 import { get, useDaw } from '../../state/store';
 import { addTrack, removeTrack, renameTrack, scrollTimeline, selectTrack, setTrack, T, zoomTimeline, zoomToFit } from '../../state/actions';
 import { Meter } from '../Meter';
-import { ROW, RULER, Timeline } from './Timeline';
+import { RULER, rowHeight, Timeline } from './Timeline';
 
 /** Volume fader in a track header: follows the project, except while it is being dragged. */
 function VolumeSlider({ t }: { t: Track }) {
@@ -57,8 +57,9 @@ const TrackHeader = memo(function TrackHeader({ t, sel, compact }: { t: Track; s
       <button className={'msb s' + (t.solo ? ' on' : '')} title="Solo" aria-pressed={t.solo} onClick={() => setTrack(t, { solo: !t.solo })}>S</button>
     </div>
   );
+  const row = rowHeight(compact);
   return (
-    <div ref={ref} className={'th' + (sel ? ' sel' : '') + (t.mute ? ' muted' : '')} style={{ height: ROW, ['--tc' as string]: t.color || '#6b717c' }} onClick={() => selectTrack(t.id)}>
+    <div ref={ref} className={'th' + (sel ? ' sel' : '') + (t.mute ? ' muted' : '')} style={{ height: row, ['--tc' as string]: t.color || '#6b717c' }} onClick={() => selectTrack(t.id)}>
       <div className="stripe" />
       <div className="body">
         <div className="top">
@@ -67,16 +68,33 @@ const TrackHeader = memo(function TrackHeader({ t, sel, compact }: { t: Track; s
         </div>
         <div className="bottom">{ms}{!compact && <VolumeSlider t={t} />}</div>
       </div>
-      <Meter id={t.id} width={8} style={{ height: ROW - 16 }} />
+      <Meter id={t.id} width={compact ? 4 : 8} style={{ height: row - (compact ? 12 : 16) }} />
     </div>
   );
 });
+
+/** "+ Track": add a synth, drum, audio or bus track. */
+function AddTrack({ full }: { full?: boolean }) {
+  return (
+    <Menu position="top-start" withinPortal>
+      <Menu.Target><Button size="compact-xs" variant="subtle" color="gray" fullWidth={full} justify={full ? 'flex-start' : undefined} leftSection={<IconPlus size={13} />}>Track</Button></Menu.Target>
+      <Menu.Dropdown>
+        <Menu.Item leftSection={<IconWaveSine size={15} />} onClick={() => addTrack('synth')}>Synth</Menu.Item>
+        <Menu.Item leftSection={<IconDisc size={15} />} onClick={() => addTrack('drums')}>Drums</Menu.Item>
+        <Menu.Item leftSection={<IconMicrophone size={15} />} onClick={() => addTrack('audio')}>Audio</Menu.Item>
+        <Menu.Item leftSection={<IconArrowMerge size={15} />} onClick={() => addTrack('bus')}>Bus</Menu.Item>
+      </Menu.Dropdown>
+    </Menu>
+  );
+}
 
 function TrackHeaders() {
   const tracks = useDaw((s) => s.project!.tracks), sel = useDaw((s) => s.sel.track), w = useDaw((s) => s.headerW), compact = useDaw((s) => s.mobile);
   return (
     <Box style={{ width: w, flex: 'none', paddingTop: RULER, background: 'var(--bg2)', borderRight: '1px solid var(--line)', minHeight: 'min-content' }}>
       {tracks.map((t) => <TrackHeader key={t.id} t={t} sel={t.id === sel} compact={compact} />)}
+      {/* a phone has no footer (pinch zooms, a swipe scrolls): adding a track is here instead */}
+      {compact && <div className="th-add"><AddTrack full /></div>}
     </Box>
   );
 }
@@ -133,25 +151,19 @@ export function Arrangement() {
         <TrackHeaders />
         <Timeline scroller={scroller} />
       </Box>
-      <div className="arr-foot">
-        <div className="arr-foot-left" style={{ width: headerW }}>
-          <Menu position="top-start" withinPortal>
-            <Menu.Target><Button size="compact-xs" variant="subtle" color="gray" leftSection={<IconPlus size={13} />}>Track</Button></Menu.Target>
-            <Menu.Dropdown>
-              <Menu.Item leftSection={<IconWaveSine size={15} />} onClick={() => addTrack('synth')}>Synth</Menu.Item>
-              <Menu.Item leftSection={<IconDisc size={15} />} onClick={() => addTrack('drums')}>Drums</Menu.Item>
-              <Menu.Item leftSection={<IconMicrophone size={15} />} onClick={() => addTrack('audio')}>Audio</Menu.Item>
-              <Menu.Item leftSection={<IconArrowMerge size={15} />} onClick={() => addTrack('bus')}>Bus</Menu.Item>
-            </Menu.Dropdown>
-          </Menu>
-          <Group gap={0} wrap="nowrap">
-            <Tooltip label="Zoom out (Ctrl + wheel)"><ActionIcon size={mobile ? 30 : 22} onClick={() => zoomTimeline(1 / 1.4, width() / 2)} aria-label="Zoom out"><IconMinus size={13} /></ActionIcon></Tooltip>
-            <Tooltip label="Fit the song"><ActionIcon size={mobile ? 30 : 22} onClick={() => zoomToFit(width())} aria-label="Fit the song"><IconArrowsHorizontal size={13} /></ActionIcon></Tooltip>
-            <Tooltip label="Zoom in (Ctrl + wheel)"><ActionIcon size={mobile ? 30 : 22} onClick={() => zoomTimeline(1.4, width() / 2)} aria-label="Zoom in"><IconPlus size={13} /></ActionIcon></Tooltip>
-          </Group>
+      {!mobile && (
+        <div className="arr-foot">
+          <div className="arr-foot-left" style={{ width: headerW }}>
+            <AddTrack />
+            <Group gap={0} wrap="nowrap">
+              <Tooltip label="Zoom out (Ctrl + wheel)"><ActionIcon size={22} onClick={() => zoomTimeline(1 / 1.4, width() / 2)} aria-label="Zoom out"><IconMinus size={13} /></ActionIcon></Tooltip>
+              <Tooltip label="Fit the song"><ActionIcon size={22} onClick={() => zoomToFit(width())} aria-label="Fit the song"><IconArrowsHorizontal size={13} /></ActionIcon></Tooltip>
+              <Tooltip label="Zoom in (Ctrl + wheel)"><ActionIcon size={22} onClick={() => zoomTimeline(1.4, width() / 2)} aria-label="Zoom in"><IconPlus size={13} /></ActionIcon></Tooltip>
+            </Group>
+          </div>
+          <Box style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center' }}><HScroll width={width} /></Box>
         </div>
-        <Box style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center' }}><HScroll width={width} /></Box>
-      </div>
+      )}
     </Box>
   );
 }

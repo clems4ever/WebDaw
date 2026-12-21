@@ -6,7 +6,7 @@
 //
 // Untrusted sound-making code (instruments agents write, one day) can therefore only ever run in
 // the browser of someone who chose to open it, never on the server.
-import { PPQ } from '../lib/util';
+import { isTouchDevice, PPQ } from '../lib/util';
 import { errMsg, toast } from '../lib/ui';
 import { pushMeters } from '../lib/meters';
 import type { Project } from '../lib/types';
@@ -32,7 +32,19 @@ const eng = {
   session: 0,
   /** How long news from the server takes to arrive (half the last request round trip), in seconds. */
   oneWay: 0.05,
+  /** The engine runs its lighter devices (see lightEngine). */
+  light: false,
+  /** Overload watch: where the current measuring window started (context and page clocks). */
+  watch: null as null | { audio: number; wall: number },
 };
+
+const LIGHT_KEY = 'daw-light-engine';
+/** Whether to start with the lighter devices: on touch devices, and wherever playback could not
+ *  keep up before (remembered). */
+export const lightEngine = () => isTouchDevice() || localStorage.getItem(LIGHT_KEY) === '1';
+/** Audio buffer size to ask for: the smallest on a computer (live playing feels immediate),
+ *  bigger on phones, where scheduling hiccups would otherwise cut the sound out. */
+export const latencyHint = (): AudioContextLatencyCategory => (isTouchDevice() ? 'balanced' : 'interactive');
 
 /** The compiled engine, or null if this server does not serve it. */
 export function engineModule(): Promise<WebAssembly.Module | null> {
@@ -117,10 +129,11 @@ export async function startEngine(ctx: AudioContext, out: AudioNode): Promise<Au
   const p = get().project;
   // preparedAudio: the player never decodes audio itself (seconds of work in the audio thread
   // would stop playback); it asks for what it lacks and a worker prepares it (prepareAudio)
-  const node = new AudioWorkletNode(ctx, 'daw-engine', { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { module, project: p ? JSON.stringify(p) : null, preparedAudio: true } });
+  const light = lightEngine();
+  const node = new AudioWorkletNode(ctx, 'daw-engine', { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { module, project: p ? JSON.stringify(p) : null, preparedAudio: true, light } });
   node.port.onmessage = (e) => onEngine(e.data);
   node.connect(out);
-  Object.assign(eng, { node, ctx, sent: p, pos: null });
+  Object.assign(eng, { node, ctx, sent: p, pos: null, light, watch: null });
   // the project changes (edits, a collaborator's, an agent's): the engine follows
   eng.unsub = useDaw.subscribe((s) => { if (s.project && s.project !== eng.sent) { eng.sent = s.project; eng.node?.port.postMessage({ type: 'load', project: JSON.stringify(s.project) }); } });
   // join the shared transport where it is now
@@ -141,7 +154,7 @@ export const engineRunning = () => !!eng.node;
 
 function onEngine(m: { type: string; [k: string]: unknown }) {
   switch (m.type) {
-    case 'pos': eng.pos = { tick: m.tick as number, playing: m.playing as boolean, time: m.time as number }; break;
+    case 'pos': eng.pos = { tick: m.tick as number, playing: m.playing as boolean, time: m.time as number }; watchLoad(eng.pos); break;
     case 'meters': pushMeters(m.meters as Record<string, [number, number]>); break;
     case 'probe': emitProbe(m as never); break;
     case 'missing': void giveFiles(m.files as string[]); break;
@@ -151,6 +164,40 @@ function onEngine(m: { type: string; [k: string]: unknown }) {
 }
 
 const post = (m: unknown) => { eng.node?.port.postMessage(m); return !!eng.node; };
+
+// how long one measuring window lasts, and how far behind the audio clock may fall in it before
+// the engine is called overloaded (the page's own delays in hearing about it stay well inside)
+const WATCH_MS = 3000;
+const SLOW = 0.9;
+
+/** Overload watch: while playing, the context's clock should keep up with the page's. When the
+ *  engine cannot render in real time it falls behind (and the sound stutters or stops for
+ *  seconds, the playhead with it): switch to the lighter devices, and remember that here. */
+function watchLoad(pos: Pos) {
+  const ctx = eng.ctx;
+  if (!ctx || !pos.playing || ctx.state !== 'running' || eng.light) { eng.watch = null; return; }
+  const now = performance.now();
+  const w = eng.watch;
+  if (!w) { eng.watch = { audio: pos.time, wall: now }; return; }
+  const wall = now - w.wall;
+  if (wall < WATCH_MS) return;
+  const ratio = (pos.time - w.audio) * 1000 / wall;
+  eng.watch = { audio: pos.time, wall: now };
+  if (ratio < SLOW) {
+    setLightEngine(true);
+    toast('This device could not play the song in real time, so the engine switched to its lighter sound (nearly identical, about half the work).', '', 8000);
+  }
+}
+
+/** Use the lighter devices (about half the CPU, a little more aliasing in the top octave), or not.
+ *  The choice is remembered in this browser. */
+export function setLightEngine(on: boolean) {
+  eng.light = on;
+  eng.watch = null;
+  localStorage.setItem(LIGHT_KEY, on ? '1' : '0');
+  post({ type: 'light', on });
+}
+export const engineLight = () => eng.light;
 
 /** Where the shared transport is by the server's account (the clock since its last event). */
 function serverTick() {
@@ -277,11 +324,20 @@ export async function offerToRender(send: (m: unknown) => boolean) {
   if (await engineModule()) send({ type: 'renderer' });
 }
 
+const REVISION_WAIT_MS = 10000;
+
 /** A render an agent asked for, handed to this browser: render it and send the WAV back. */
-export async function renderJob(ev: { id: string; session: number; from: number; to: number; tail: number; oversample: number; sample_rate: number | null; tracks: string[]; dry_master: boolean }) {
+export async function renderJob(ev: { id: string; session: number; revision?: number; from: number; to: number; tail: number; oversample: number; sample_rate: number | null; tracks: string[]; dry_master: boolean }) {
   if (ev.session !== eng.session) return;
   const url = `/api/projects/${encodeURIComponent(get().pid || '')}/render-jobs/${encodeURIComponent(ev.id)}`;
   try {
+    // the agent asked for the song as it is now: an edit it has just made may still be on its way
+    // here, so wait for that revision (rendering the one before would answer the wrong question)
+    const want = ev.revision ?? 0;
+    for (let waited = 0; (get().project?.revision ?? 0) < want; waited += 50) {
+      if (waited >= REVISION_WAIT_MS) throw new Error(`this editor still has revision ${get().project?.revision ?? 0} of the song after ${REVISION_WAIT_MS / 1000} s, not ${want}`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
     const r = await renderHere({ from: ev.from, to: ev.to, tail: ev.tail, oversample: ev.oversample, tracks: ev.tracks, dry_master: ev.dry_master }, 32, ev.sample_rate || undefined);
     await fetch(url, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'audio/wav' }, body: r.wav });
   } catch (e) {

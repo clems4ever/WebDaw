@@ -141,7 +141,7 @@ describe('pages and the editor', () => {
     go(`/p/${PID}`);
     await renderUI(<App />);
     await until(() => get().connected && get().mobile);
-    expect(get().headerW).toBe(132);
+    expect(get().headerW).toBe(84);
     expect(document.querySelector('.mobile-nav')).not.toBeNull();
     set({ commentsOpen: true });
     await until(() => document.querySelector('.mantine-Drawer-content'));

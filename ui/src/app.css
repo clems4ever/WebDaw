@@ -67,8 +67,12 @@ canvas.gesture { touch-action: none; user-select: none; -webkit-user-select: non
 .msb:hover { color: var(--text); border-color: var(--strong); }
 .msb.m.on { background: var(--mute); border-color: var(--mute); color: var(--on-mute); }
 .msb.s.on { background: var(--solo); border-color: var(--solo); color: var(--on-solo); }
-[data-mobile] .msb { width: 34px; height: 28px; font-size: 11px; border-radius: 6px; }
-[data-mobile] .th .body { gap: 5px; }
+/* phone: a narrow header (name, then mute and solo), so the timeline gets the width */
+[data-mobile] .msb { width: 28px; height: 22px; font-size: 10.5px; border-radius: 5px; }
+[data-mobile] .th { gap: 0 5px; padding-right: 4px; }
+[data-mobile] .th .body { gap: 3px; }
+[data-mobile] .th .name { font-size: 12px; }
+.th-add { padding: 6px 4px; border-bottom: 1px solid var(--line-soft); }
 
 /* footer under the arrangement: add a track, zoom, scroll */
 .arr-foot { display: flex; flex: none; height: 30px; border-top: 1px solid var(--line); background: var(--bg2); }

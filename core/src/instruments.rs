@@ -47,8 +47,14 @@ pub trait Instrument: Send + Sync {
 }
 
 pub fn create_instrument(kind: &str, sr: f64, seed: u64) -> Option<Box<dyn Instrument>> {
+    create_instrument_with(kind, sr, seed, false)
+}
+
+/// As `create_instrument`; `light` trades a little top-octave aliasing for about half the CPU
+/// (the synth runs at the engine rate instead of twice it), for devices that cannot keep up.
+pub fn create_instrument_with(kind: &str, sr: f64, seed: u64, light: bool) -> Option<Box<dyn Instrument>> {
     match kind {
-        "synth" => Some(Box::new(Synth::new(sr, seed))),
+        "synth" => Some(Box::new(if light { Synth::light(sr, seed) } else { Synth::new(sr, seed) })),
         "drums" => Some(Box::new(Drums::new(sr, seed))),
         "sampler" => Some(Box::new(Sampler::new(sr))),
         _ => None,
@@ -135,7 +141,11 @@ pub struct Synth {
     // The synth runs at twice the engine rate and is decimated, which pushes oscillator
     // aliasing down by about 20 dB.
     scratch: Vec<Frame>,
-    dec: [Halfband; 2],
+    dec: Halfband,
+    /// oversampled frames of silence fed to `dec` since the last voice stopped
+    quiet: usize,
+    /// render at the engine rate, without oversampling (light mode)
+    direct: bool,
 }
 
 const SYNTH_DEC_TAPS: usize = 65;
@@ -202,9 +212,19 @@ impl Synth {
             pan_r: [0.0; MAX_UNISON],
             det: [0.0; MAX_UNISON],
             scratch: vec![],
-            dec: [Halfband::new(SYNTH_DEC_TAPS), Halfband::new(SYNTH_DEC_TAPS)],
+            dec: Halfband::new(SYNTH_DEC_TAPS),
+            quiet: 0,
+            direct: false,
         };
         s.update_unison();
+        s
+    }
+
+    /// A synth rendering at the engine rate: about half the work, a little more aliasing.
+    pub fn light(sr: f64, seed: u64) -> Synth {
+        let mut s = Synth::new(sr, seed);
+        s.sr = sr;
+        s.direct = true;
         s
     }
 
@@ -402,10 +422,32 @@ impl Instrument for Synth {
             v.filt.iter_mut().flatten().for_each(|f| f.reset());
         }
         // the decimators still hold the last oversampled block: silence means silence at once
-        self.dec.iter_mut().for_each(|h| h.clear());
+        self.dec.clear();
     }
 
     fn process(&mut self, out: &mut [Frame]) {
+        // Silent and the decimator flushed: nothing to add. (Its history then holds only zeros,
+        // so running it would add exact zeros: skipping changes nothing.)
+        if self.voices.iter().any(|v| v.active) {
+            self.quiet = 0;
+        } else if self.quiet > SYNTH_DEC_TAPS {
+            return;
+        } else {
+            self.quiet += out.len() * 2;
+        }
+        if self.direct {
+            let mut start = 0;
+            while start < out.len() {
+                if self.ctrl_left == 0 {
+                    self.ctrl_left = CTRL;
+                }
+                let n = self.ctrl_left.min(out.len() - start);
+                self.render_chunk(&mut out[start..start + n]);
+                self.ctrl_left -= n;
+                start += n;
+            }
+            return;
+        }
         let mut hi = std::mem::take(&mut self.scratch);
         hi.clear();
         hi.resize(out.len() * 2, [0.0; 2]);
@@ -420,16 +462,19 @@ impl Instrument for Synth {
             start += n;
         }
         for (i, o) in out.iter_mut().enumerate() {
-            let a = hi[2 * i];
-            let b = hi[2 * i + 1];
-            o[0] += self.dec[0].down([a[0], b[0]]);
-            o[1] += self.dec[1].down([a[1], b[1]]);
+            let y = self.dec.down([hi[2 * i], hi[2 * i + 1]]);
+            o[0] += y[0];
+            o[1] += y[1];
         }
         self.scratch = hi;
     }
 
     fn latency(&self) -> usize {
-        (SYNTH_DEC_TAPS - 1) / 4
+        if self.direct {
+            0
+        } else {
+            (SYNTH_DEC_TAPS - 1) / 4
+        }
     }
 }
 
@@ -439,7 +484,7 @@ impl Synth {
         let nf = n as f64;
         let sr = self.sr;
         let p = self.p.clone();
-        self.lfo = (2.0 * PI * self.lfo_phase).sin();
+        self.lfo = sin_turns(self.lfo_phase);
         self.lfo_phase = (self.lfo_phase + p.lfo_rate * nf / sr).fract();
         let lfo = self.lfo;
         let u = p.unison.clamp(1, MAX_UNISON);
@@ -473,11 +518,10 @@ impl Synth {
             // softer notes are darker as well as quieter (vel_cutoff semitones at the softest)
             let cut = p.cutoff * 2f64.powf((p.env_amount * fenv + lfo * p.lfo_cutoff + p.key_track * (note - 60.0) + p.vel_cutoff * (v.vel - 1.0)) / 12.0);
             if p.filter_type != FilterMode::Off {
-                for st in 0..2 {
-                    for ch in 0..2 {
-                        v.filt[st][ch].set(cut.clamp(20.0, 20000.0), q, sr);
-                    }
-                }
+                // one set of coefficients for every stage and channel
+                let mut proto = v.filt[0][0];
+                proto.set(cut.clamp(20.0, 20000.0), q, sr);
+                v.filt.iter_mut().flatten().for_each(|f| f.set_like(&proto));
             }
             let mut dt1 = [0.0; MAX_UNISON];
             let mut dt2 = [0.0; MAX_UNISON];
@@ -488,43 +532,94 @@ impl Synth {
             }
             let dt_sub = (midi_to_hz(note + p.osc_octave[0] * 12.0 - 12.0) / sr).min(nyq_dt);
 
-            let mut a = a0;
-            for o in out.iter_mut() {
-                let mut l = 0.0;
-                let mut r = 0.0;
-                for i in 0..u {
-                    let mut s = v.oscs[i][0].next(p.osc_wave[0], dt1[i], pw) * p.osc_level[0];
-                    if use_osc2 {
-                        s += v.oscs[i][1].next(p.osc_wave[1], dt2[i], pw) * p.osc_level[1];
+            // One oscillator at a time over the chunk, each loop with its waveform fixed, into a
+            // left/right buffer. A single centred voice without noise is the same on both sides:
+            // it is filtered once.
+            let mono = u == 1 && p.noise_level <= 0.0;
+            let mut bl = [0.0; CTRL];
+            let mut br = [0.0; CTRL];
+            let (bl, br) = (&mut bl[..n], &mut br[..n]);
+            for i in 0..u {
+                for k in 0..2 {
+                    let level = p.osc_level[k];
+                    if level == 0.0 || (k == 1 && !use_osc2) {
+                        continue;
                     }
-                    l += s * self.pan_l[i];
-                    r += s * self.pan_r[i];
+                    let dt = if k == 0 { dt1[i] } else { dt2[i] };
+                    let (gl, gr) = (level * self.pan_l[i], level * self.pan_r[i]);
+                    let osc = &mut v.oscs[i][k];
+                    match p.osc_wave[k] {
+                        Wave::Saw => add_osc(osc, Wave::Saw, dt, pw, gl, gr, bl, br),
+                        Wave::Square => add_osc(osc, Wave::Square, dt, pw, gl, gr, bl, br),
+                        Wave::Triangle => add_osc(osc, Wave::Triangle, dt, pw, gl, gr, bl, br),
+                        Wave::Sine => add_osc(osc, Wave::Sine, dt, pw, gl, gr, bl, br),
+                    }
                 }
-                if p.sub_level > 0.0 {
-                    let s = v.sub.next(Wave::Sine, dt_sub, 0.5) * p.sub_level;
-                    l += s;
-                    r += s;
+            }
+            if p.sub_level > 0.0 {
+                add_osc(&mut v.sub, Wave::Sine, dt_sub, 0.5, p.sub_level, p.sub_level, bl, br);
+            }
+            if p.noise_level > 0.0 {
+                for j in 0..n {
+                    bl[j] += self.rng.bipolar() * p.noise_level;
+                    br[j] += self.rng.bipolar() * p.noise_level;
                 }
-                if p.noise_level > 0.0 {
-                    l += self.rng.bipolar() * p.noise_level;
-                    r += self.rng.bipolar() * p.noise_level;
+            }
+            if p.filter_type != FilterMode::Off {
+                let mode = p.filter_type;
+                let [s1, s2] = &mut v.filt;
+                filter_run(&mut s1[0], mode, bl);
+                if p.slope24 {
+                    filter_run(&mut s2[0], mode, bl);
                 }
-                if p.filter_type != FilterMode::Off {
-                    l = v.filt[0][0].process(l, p.filter_type);
-                    r = v.filt[0][1].process(r, p.filter_type);
+                if !mono {
+                    filter_run(&mut s1[1], mode, br);
                     if p.slope24 {
-                        l = v.filt[1][0].process(l, p.filter_type);
-                        r = v.filt[1][1].process(r, p.filter_type);
+                        filter_run(&mut s2[1], mode, br);
                     }
                 }
-                a += step;
-                o[0] += l * a * 0.35;
-                o[1] += r * a * 0.35;
+            }
+            let mut a = a0;
+            if mono {
+                for (o, l) in out.iter_mut().zip(bl.iter()) {
+                    a += step;
+                    let y = l * a * 0.35;
+                    o[0] += y;
+                    o[1] += y;
+                }
+            } else {
+                for ((o, l), r) in out.iter_mut().zip(bl.iter()).zip(br.iter()) {
+                    a += step;
+                    o[0] += l * a * 0.35;
+                    o[1] += r * a * 0.35;
+                }
             }
             if v.amp.is_idle() {
                 v.active = false;
             }
         }
+    }
+}
+
+/// Add one oscillator's next `bl.len()` samples into a stereo buffer at gains `gl`/`gr`.
+/// `wave` is a constant at each call site, so each gets its own loop with no waveform test.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn add_osc(osc: &mut Osc, wave: Wave, dt: f64, pw: f64, gl: f64, gr: f64, bl: &mut [f64], br: &mut [f64]) {
+    for (l, r) in bl.iter_mut().zip(br.iter_mut()) {
+        let s = osc.next(wave, dt, pw);
+        *l += s * gl;
+        *r += s * gr;
+    }
+}
+
+#[inline(always)]
+fn filter_run(f: &mut Svf, mode: FilterMode, buf: &mut [f64]) {
+    match mode {
+        FilterMode::Lp => buf.iter_mut().for_each(|x| *x = f.tick(*x).0),
+        FilterMode::Bp => buf.iter_mut().for_each(|x| *x = f.tick(*x).1),
+        FilterMode::Hp => buf.iter_mut().for_each(|x| *x = f.tick(*x).2),
+        FilterMode::Off => {}
     }
 }
 
@@ -735,7 +830,7 @@ impl Instrument for Drums {
     fn process(&mut self, out: &mut [Frame]) {
         let sr = self.sr;
         let dts = 1.0 / sr;
-        let choke_c = (-1.0 / (0.004 * sr)).exp();
+        let choke_c = exp(-1.0 / (0.004 * sr));
         let Drums {
             voices, rng, level, kick_tune, kick_decay, kick_punch, kick_level, snare_tune, snare_decay, snare_noise, snare_level, clap_decay,
             clap_level, hat_decay, hat_level, ohat_decay, tom_tune, tom_decay, tom_level, cymbal_level, perc_level, ..
@@ -749,30 +844,30 @@ impl Instrument for Drums {
                 }
                 let (s, pan): (f64, f64) = match v.kind {
                     DrumKind::Kick => {
-                        let f = *kick_tune * (1.0 + *kick_punch * 5.0 * (-t / 0.011).exp() + 1.1 * (-t / 0.055).exp());
+                        let f = *kick_tune * (1.0 + *kick_punch * 5.0 * exp(-t / 0.011) + 1.1 * exp(-t / 0.055));
                         v.phase += f * dts;
-                        let amp = (-t * 4.6 / *kick_decay).exp();
+                        let amp = exp(-t * 4.6 / *kick_decay);
                         let click = if t < 0.002 { rng.bipolar() * 0.25 * (1.0 - t / 0.002) } else { 0.0 };
-                        let body = (2.0 * PI * v.phase).sin() * amp;
-                        (((body * 1.6).tanh() / 0.92 + click) * *kick_level * 0.9, 0.0)
+                        let body = sin_turns(v.phase) * amp;
+                        ((tanh(body * 1.6) / 0.92 + click) * *kick_level * 0.9, 0.0)
                     }
                     DrumKind::Rim => {
                         v.phase += 1720.0 * dts;
                         v.phase2 += 487.0 * dts;
-                        let amp = (-t / 0.007).exp();
-                        let tone = (2.0 * PI * v.phase).sin() * 0.6 + (2.0 * PI * v.phase2).sin() * 0.4;
-                        let n = v.f1.process(rng.bipolar(), FilterMode::Bp) * (-t / 0.004).exp();
+                        let amp = exp(-t / 0.007);
+                        let tone = sin_turns(v.phase) * 0.6 + sin_turns(v.phase2) * 0.4;
+                        let n = v.f1.process(rng.bipolar(), FilterMode::Bp) * exp(-t / 0.004);
                         ((tone * amp + n) * *perc_level * 0.8, 0.1)
                     }
                     DrumKind::Snare => {
-                        let drop = 1.0 + 0.5 * (-t / 0.012).exp();
+                        let drop = 1.0 + 0.5 * exp(-t / 0.012);
                         v.phase += 185.0 * *snare_tune * drop * dts;
                         v.phase2 += 331.0 * *snare_tune * drop * dts;
-                        let tone = (2.0 * PI * v.phase).sin() * (-t / 0.07).exp() * 0.7 + (2.0 * PI * v.phase2).sin() * (-t / 0.04).exp() * 0.4;
+                        let tone = sin_turns(v.phase) * exp(-t / 0.07) * 0.7 + sin_turns(v.phase2) * exp(-t / 0.04) * 0.4;
                         let white = rng.bipolar();
                         let hp = v.f1.process(white, FilterMode::Hp);
                         let bp = v.f2.process(white, FilterMode::Bp);
-                        let nenv = (-t * 4.6 / *snare_decay).exp();
+                        let nenv = exp(-t * 4.6 / *snare_decay);
                         let noise = (hp * 0.6 + bp * 0.8) * nenv;
                         ((tone * (1.0 - *snare_noise * 0.5) + noise * *snare_noise * 1.3) * *snare_level, 0.0)
                     }
@@ -782,9 +877,9 @@ impl Instrument for Drums {
                         let n = v.f2.process(bp, FilterMode::Hp);
                         let env = if t < 0.03 {
                             let ph = (t / 0.01).fract();
-                            (-ph * 0.01 / 0.0035).exp()
+                            exp(-ph * 0.01 / 0.0035)
                         } else {
-                            (-(t - 0.03) * 4.6 / *clap_decay).exp()
+                            exp(-(t - 0.03) * 4.6 / *clap_decay)
                         };
                         (n * env * *clap_level * 2.4, 0.0)
                     }
@@ -794,10 +889,10 @@ impl Instrument for Drums {
                             1 => (118.0, 0.0),
                             _ => (165.0, 0.35),
                         };
-                        let f = base * *tom_tune * (1.0 + 0.9 * (-t / 0.035).exp());
+                        let f = base * *tom_tune * (1.0 + 0.9 * exp(-t / 0.035));
                         v.phase += f * dts;
-                        let amp = (-t * 4.6 / *tom_decay).exp();
-                        (((2.0 * PI * v.phase).sin() * amp * 1.3).tanh() * *tom_level, pan)
+                        let amp = exp(-t * 4.6 / *tom_decay);
+                        (tanh(sin_turns(v.phase) * amp * 1.3) * *tom_level, pan)
                     }
                     DrumKind::Hat | DrumKind::OpenHat => {
                         let mut m = 0.0;
@@ -808,7 +903,7 @@ impl Instrument for Drums {
                         let bp = v.f1.process(x, FilterMode::Bp);
                         let hp = v.f2.process(bp + x * 0.3, FilterMode::Hp);
                         let d = if v.kind == DrumKind::Hat { *hat_decay } else { *ohat_decay };
-                        let amp = (-t * 4.6 / d).exp();
+                        let amp = exp(-t * 4.6 / d);
                         (hp * amp * *hat_level * 1.4, 0.15)
                     }
                     DrumKind::Crash => {
@@ -819,7 +914,7 @@ impl Instrument for Drums {
                         let x = m / 6.0 * 0.6 + rng.bipolar() * 0.7;
                         let bp = v.f1.process(x, FilterMode::Bp);
                         let hp = v.f2.process(bp * 0.7 + x * 0.5, FilterMode::Hp);
-                        let amp = (-t / 0.9).exp() * 0.8 + (-t / 0.08).exp() * 0.4;
+                        let amp = exp(-t / 0.9) * 0.8 + exp(-t / 0.08) * 0.4;
                         (hp * amp * *cymbal_level, -0.2)
                     }
                     DrumKind::Ride => {
@@ -830,13 +925,13 @@ impl Instrument for Drums {
                         let x = m / 6.0;
                         let bp = v.f1.process(x, FilterMode::Bp);
                         let hp = v.f2.process(bp + x * 0.2, FilterMode::Hp);
-                        let amp = (-t / 0.55).exp() * 0.6 + (-t / 0.03).exp() * 0.6;
+                        let amp = exp(-t / 0.55) * 0.6 + exp(-t / 0.03) * 0.6;
                         (hp * amp * *cymbal_level * 1.2, 0.25)
                     }
                     DrumKind::Cowbell => {
                         let x = v.metal[4].next(Wave::Square, 540.0 / sr, 0.5) + v.metal[5].next(Wave::Square, 800.0 / sr, 0.5);
                         let bp = v.f1.process(x * 0.5, FilterMode::Bp);
-                        let amp = (-t / 0.015).exp() * 0.5 + (-t / 0.12).exp() * 0.5;
+                        let amp = exp(-t / 0.015) * 0.5 + exp(-t / 0.12) * 0.5;
                         (bp * amp * *perc_level, 0.2)
                     }
                 };

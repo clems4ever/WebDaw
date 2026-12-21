@@ -53,6 +53,8 @@ fn open_editor(a: &Arc<App>, session: u64) {
             tracks: v["tracks"].as_array().unwrap().iter().map(|t| t.as_str().unwrap().to_string()).collect(),
             dry_master: v["dry_master"].as_bool().unwrap(),
         };
+        // the job names the revision to render: the one the agent's edits made
+        assert_eq!(v["revision"].as_u64(), Some(app.project().revision), "render jobs carry the revision");
         let r = render(&app.project(), &app.dir, &opts);
         assert!(app.finish_job(v["id"].as_str().unwrap(), Ok((r.frames, r.sample_rate))));
     });

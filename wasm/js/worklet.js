@@ -10,10 +10,13 @@
 // stop playback): it asks for what it lacks with {type:'need-audio', items:[{path, stretch}]} and
 // takes {type:'audio', entries:[{key, sampleRate, frames}]} prepared by /engine/audio-worker.js.
 //
+// With processorOptions.light (or a {type:'light', on} message) it uses lighter devices: about
+// half the CPU for a little more aliasing, for a phone or any machine that cannot keep up.
+//
 // Messages to it: {type:'load', project} (JSON text), {type:'file', path, bytes},
 // {type:'play', on}, {type:'seek', tick}, {type:'loop', range}, {type:'note', track, pitch,
 // velocity, on}, {type:'param', device, name, value}, {type:'track', track, revision, volume_db,
-// pan}, {type:'probes', devices}, {type:'panic'}, {type:'stats'}.
+// pan}, {type:'probes', devices}, {type:'panic'}, {type:'light', on}, {type:'stats'}.
 // From it: {type:'pos', tick, playing, time} about every 10 ms (time: the context's clock when
 // that block plays), {type:'meters', meters} and {type:'probe', devices} about 25 times a second,
 // {type:'missing', files} after a load (files the project refers to that it has not been given),
@@ -28,6 +31,7 @@ class DawProcessor extends AudioWorkletProcessor {
     // the page prepares audio in a worker and hands it over: never decode here
     this.prepared = !!o.preparedAudio;
     if (this.prepared) this.engine.preparedOnly(true);
+    if (o.light) this.engine.light(true);
     for (const [path, bytes] of Object.entries(o.files ?? {})) this.engine.addFile(path, bytes);
     if (o.project) this.load(o.project);
     // the first blocks pay for one-time set-up (tables, the JIT warming up): spend that here,
@@ -70,6 +74,7 @@ class DawProcessor extends AudioWorkletProcessor {
         case 'track': e.track(m.track, m.revision, m.volume_db ?? 0, m.pan ?? 0); break;
         case 'probes': e.setProbes(m.devices); this.probing = !!m.devices?.length; break;
         case 'panic': e.panic(); break;
+        case 'light': e.light(m.on); break;
         case 'stats': this.port.postMessage({ type: 'stats', blocks: this.blocks, position: e.position(), playing: this.playing }); break;
       }
     } catch (err) {
