@@ -93,8 +93,9 @@ pub struct App {
     /// The latest comments sent from this project, kept so they can be listed and reacted to.
     /// Saved in the project's `.comments.json` (see `save_comments`).
     pub comments: Mutex<Vec<Value>>,
-    /// The address the webhook's receiver reacts to a comment at, e.g.
-    /// `https://daw.example.com/hooks/projects/<id>/comments`.
+    /// Slice proposals live beside the project, outside the edit/undo history.
+    pub(crate) branches: Mutex<crate::web::branches::Book>,
+    /// Base address for this project's keyed comment and branch callbacks.
     pub hooks_url: String,
 }
 
@@ -112,6 +113,9 @@ pub fn check_webhook(url: &str) -> Result<Option<String>, String> {
 }
 
 const COMMENTS_FILE: &str = ".comments.json";
+/// One saved song per comment (`<comment id>.json`): the state it was in when the comment was
+/// made, which "revert" puts back.
+const CHECKPOINTS_DIR: &str = ".checkpoints";
 
 /// The comments saved by an earlier run of the server; none if the file is missing or unreadable.
 fn load_comments(dir: &std::path::Path) -> Vec<Value> {
@@ -132,6 +136,7 @@ impl App {
             id: id.to_string(),
             base: format!("/api/projects/{id}"),
             store: Mutex::new(store),
+            branches: Mutex::new(crate::web::branches::Book::open(&dir)),
             dir,
             events,
             transport: Mutex::new(Transport::default()),
@@ -141,7 +146,7 @@ impl App {
             next_job: AtomicU64::new(1),
             webhook: Mutex::new(webhook),
             comments: Mutex::new(comments),
-            hooks_url: format!("{}/hooks/projects/{id}/comments", public_url.trim_end_matches('/')),
+            hooks_url: format!("{}/hooks/projects/{id}", public_url.trim_end_matches('/')),
         });
         app
     }
@@ -298,6 +303,44 @@ impl App {
         if let Err(e) = written {
             eprintln!("cannot save {}: {e}", file.display());
         }
+    }
+
+    /// Where a comment's checkpoint is kept; None for an id that could not be a comment's.
+    fn checkpoint_file(&self, comment: &str) -> Option<std::path::PathBuf> {
+        let plain = !comment.is_empty() && comment.len() <= 64 && comment.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+        plain.then(|| self.dir.join(CHECKPOINTS_DIR).join(format!("{comment}.json")))
+    }
+
+    /// Save the song as it is when a comment is made. False if it could not be written: the
+    /// comment is still delivered, it just cannot be reverted.
+    pub fn save_checkpoint(&self, comment: &str, project: &Project) -> bool {
+        let Some(file) = self.checkpoint_file(comment) else { return false };
+        let written = std::fs::create_dir_all(self.dir.join(CHECKPOINTS_DIR)).and_then(|_| std::fs::write(&file, serde_json::to_vec(project).unwrap_or_default()));
+        if let Err(e) = &written {
+            eprintln!("cannot save {}: {e}", file.display());
+        }
+        written.is_ok()
+    }
+
+    pub fn load_checkpoint(&self, comment: &str) -> Option<Project> {
+        serde_json::from_slice(&std::fs::read(self.checkpoint_file(comment)?).ok()?).ok()
+    }
+
+    pub fn remove_checkpoint(&self, comment: &str) {
+        if let Some(file) = self.checkpoint_file(comment) {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+
+    /// Put the song back to a saved state, as one undoable step.
+    pub fn restore(&self, saved: Project, actor: &str, label: &str) -> Result<Value, String> {
+        let mut store = self.store.lock().unwrap();
+        let r = store.restore(saved, actor, label)?;
+        let item = store.history.last().cloned();
+        let (cu, cr) = (store.can_undo(), store.can_redo());
+        drop(store);
+        self.emit(json!({"type": "project", "revision": r["revision"], "history": item, "can_undo": cu, "can_redo": cr}));
+        Ok(r)
     }
 
     pub fn emit(&self, v: Value) {

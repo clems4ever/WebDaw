@@ -38,12 +38,22 @@ pub struct Session {
     imported: std::collections::HashMap<String, Arc<AudioData>>,
     /// Audio exported by `export_audio`, until the next export.
     export: Vec<(String, Arc<AudioData>)>,
+    /// A private audition being rendered (`monitor_start`), a block per `monitor_next`.
+    preview: Option<daw_core::monitor::Preview>,
+}
+
+/// What `monitor_start` began.
+pub enum Monitored {
+    /// an audition of this many frames, to be read with `monitor_next`
+    Frames(usize),
+    /// the thumbnails of a `sources` request, as JSON
+    Sources(String),
 }
 
 impl Session {
     pub fn new(sr: f64) -> Session {
         let files = Arc::new(Memory::new());
-        Session { sr, engine: Engine::with_files(sr, files.clone()), files, project: None, stale: false, frames: vec![], out: vec![], text: String::new(), peaks: Default::default(), prepared_only: false, light: false, imported: Default::default(), export: vec![] }
+        Session { sr, engine: Engine::with_files(sr, files.clone()), files, project: None, stale: false, frames: vec![], out: vec![], text: String::new(), peaks: Default::default(), prepared_only: false, light: false, imported: Default::default(), export: vec![], preview: None }
     }
 
     pub fn add_file(&mut self, path: &str, bytes: Vec<u8>) {
@@ -114,6 +124,40 @@ impl Session {
             self.light = on;
             self.engine.light = on;
             self.stale = true;
+        }
+    }
+
+    /// Start a private audition of the loaded project (see `daw_core::monitor`): its length in
+    /// frames, at the project's rate. `sources` requests are answered at once with JSON.
+    pub fn monitor_start(&mut self, json: &str) -> Result<Monitored, String> {
+        let body: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("not a monitor request: {e}"))?;
+        let project = self.project.clone().ok_or("no project is loaded")?;
+        let req = daw_core::monitor::request(&project, &body)?;
+        self.preview = None;
+        if req.mode == daw_core::monitor::Mode::Sources {
+            let rows = daw_core::monitor::sources(&req, self.files.clone());
+            return Ok(Monitored::Sources(serde_json::to_string(&rows).unwrap_or_default()));
+        }
+        let p = daw_core::monitor::Preview::new(&req, self.files.clone());
+        let frames = p.frames;
+        self.preview = Some(p);
+        Ok(Monitored::Frames(frames))
+    }
+
+    /// The next block of the audition into `out` (interleaved stereo): its frames, or None
+    /// when it is complete. A block can be empty while the engine warms up.
+    pub fn monitor_next(&mut self) -> Option<usize> {
+        let p = self.preview.as_mut()?;
+        match p.next_block() {
+            Some(block) => {
+                self.out.clear();
+                self.out.extend(block.iter().flat_map(|f| [f[0] as f32, f[1] as f32]));
+                Some(block.len())
+            }
+            None => {
+                self.preview = None;
+                None
+            }
         }
     }
 
@@ -507,6 +551,39 @@ pub unsafe extern "C" fn daw_render_json(s: *mut Session, json: *const u8, len: 
             -1
         }
     }
+}
+
+/// Start a private audition (a JSON request, see `daw_core::monitor`): its length in frames, or
+/// -2 for a `sources` request (whose JSON answer is then in `daw_text`), or -1 with the reason in
+/// `daw_text`. Read the audio with `daw_monitor_next`.
+///
+/// # Safety
+/// As for `daw_add_file`.
+#[no_mangle]
+pub unsafe extern "C" fn daw_monitor_start(s: *mut Session, json: *const u8, len: usize) -> i64 {
+    let s = session(s);
+    let req = text(json, len).to_string();
+    match s.monitor_start(&req) {
+        Ok(Monitored::Frames(n)) => n as i64,
+        Ok(Monitored::Sources(json)) => {
+            s.text = json;
+            -2
+        }
+        Err(e) => {
+            s.text = e;
+            -1
+        }
+    }
+}
+
+/// The next block of the audition in `daw_out` (interleaved stereo): its frames (0 while
+/// warming up), or -1 when it is complete.
+///
+/// # Safety
+/// `s` from `daw_new`.
+#[no_mangle]
+pub unsafe extern "C" fn daw_monitor_next(s: *mut Session) -> i64 {
+    session(s).monitor_next().map(|n| n as i64).unwrap_or(-1)
 }
 
 /// Put each track's loudest sample since the last call, as JSON {track: [left, right]}, in

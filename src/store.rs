@@ -50,13 +50,21 @@ impl Store {
         std::fs::create_dir_all(dir.join("audio"))?;
         std::fs::create_dir_all(dir.join("renders"))?;
         let file = dir.join("project.json");
-        let project = if file.exists() {
+        let mut project = if file.exists() {
             let text = std::fs::read_to_string(&file)?;
             serde_json::from_str::<Project>(&text).map_err(|e| anyhow!("{} is not a valid project: {e}", file.display()))?
         } else {
             let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("project");
             Project::new(name)
         };
+        for d in project.tracks.iter_mut().flat_map(|t| t.devices_mut()) {
+            if d.code.is_none() {
+                d.code = crate::graph::default_code(&d.kind).map(str::to_owned);
+            }
+            if let Some(code) = &d.code {
+                crate::graph::validate(&d.kind, code).map_err(|e| anyhow!("{}: {e}", d.id))?;
+            }
+        }
         let store = Store { project: Arc::new(project), dir: dir.to_path_buf(), undo: vec![], redo: vec![], history: vec![] };
         store.save()?;
         Ok(store)
@@ -185,6 +193,27 @@ impl Store {
         Ok(json!({ "revision": self.project.revision, "redone": label }))
     }
 
+    /// Put the song back to a saved state (a comment's checkpoint) as one step, which undo
+    /// takes back like any other.
+    pub fn restore(&mut self, saved: Project, actor: &str, label: &str) -> Result<Value, String> {
+        let mut p = saved;
+        p.revision = self.project.revision;
+        if p == *self.project {
+            return Err("the song has not changed since then, so there is nothing to revert".into());
+        }
+        p.revision += 1;
+        let after = Arc::new(p);
+        self.undo.push(Entry { actor: actor.to_string(), label: label.to_string(), before: self.project.clone(), after: after.clone() });
+        if self.undo.len() > 300 {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+        self.project = after;
+        self.push_history(actor, label, "revert", 0);
+        let _ = self.save();
+        Ok(json!({ "revision": self.project.revision, "reverted": label }))
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
@@ -238,6 +267,17 @@ mod tests {
         assert_eq!(s.project.tracks.len(), 1);
         s.redo("human").unwrap();
         assert_eq!(s.project.tracks.len(), 2);
+        // back to a saved state, as one step that undo takes back
+        let saved = (*s.project).clone();
+        s.apply(&[json!({"cmd":"add_track","name":"Pad"}), json!({"cmd":"add_track","name":"Keys"})], "agent", "", false, None).unwrap();
+        assert!(s.restore((*s.project).clone(), "human", "revert").is_err(), "nothing changed");
+        let r = s.restore(saved.clone(), "human", "revert to before").unwrap();
+        assert_eq!(s.project.tracks.len(), 2);
+        assert_eq!(r["revision"], s.project.revision);
+        assert_eq!(s.history.last().unwrap().kind, "revert");
+        s.undo("human", false).unwrap();
+        assert_eq!(s.project.tracks.len(), 4);
+        s.restore(saved, "human", "revert to before").unwrap();
         // reload from disk
         let s2 = Store::open(&dir).unwrap();
         assert_eq!(*s2.project, *s.project);

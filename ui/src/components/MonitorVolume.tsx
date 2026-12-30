@@ -6,7 +6,7 @@ import { useDaw } from '../state/store';
 import { setMonitorVolume, toggleMonitorMute } from '../state/actions';
 
 export function MonitorVolume({ wide = false }: { wide?: boolean }) {
-  const volume = useDaw((s) => s.monitorVolume), muted = useDaw((s) => s.monitorMuted), audio = useDaw((s) => s.audioOn);
+  const volume = useDaw((s) => s.monitorVolume), muted = useDaw((s) => s.monitorMuted), audio = useDaw((s) => s.audioOn || !!s.mix);
   const silent = muted || volume === 0;
   const Icon = silent ? IconVolumeOff : volume < 50 ? IconVolume2 : IconVolume;
   const size = wide ? 36 : 28;

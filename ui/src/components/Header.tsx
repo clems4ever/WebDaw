@@ -2,13 +2,15 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { MidiButton, MidiPanel } from './Midi';
 import { ActionIcon, Avatar, Badge, Box, Button, Divider, Drawer, Group, Indicator, Menu, Popover, Stack, Switch, Text, TextInput, Tooltip, UnstyledButton } from '@mantine/core';
 import { useLocation } from 'wouter';
+import { useStore } from 'zustand';
+import type { MixSession } from '../state/mix';
 import { spotlight } from '@mantine/spotlight';
 import {
   IconArrowBackUp, IconArrowForwardUp, IconBooks, IconDots, IconUserPlus, IconDownload, IconLayoutGrid, IconUsers, IconHeadphones, IconHeadphonesOff, IconHelp, IconMenu2, IconMessages,
-  IconPlayerPauseFilled, IconPlayerPlayFilled, IconPlayerStopFilled, IconRepeat, IconSearch,
+  IconPlayerPauseFilled, IconPlayerPlayFilled, IconPlayerStopFilled, IconRepeat, IconSearch, IconWaveSine, IconLayoutRows,
 } from '@tabler/icons-react';
 import { get, onFrame, set, useDaw } from '../state/store';
-import { audioOff, audioOn, cmd, doRender, nowTick, redo, setCommentsOpen, stop, toggleLoop, togglePlay, toggleRecord, undo } from '../state/actions';
+import { audioOff, audioOn, cmd, doRender, nowTick, redo, setCommentsOpen, stop, toggleLoop, toggleMix, togglePlay, toggleRecord, undo } from '../state/actions';
 import { PPQ, meter } from '../lib/util';
 import { openHelp } from './Help';
 import { MonitorVolume } from './MonitorVolume';
@@ -32,7 +34,7 @@ function Position({ compact }: { compact?: boolean }) {
   const pos = useRef<HTMLDivElement>(null), time = useRef<HTMLDivElement>(null);
   useEffect(() => onFrame(() => {
     if (!get().project) return;
-    const r = readout(nowTick());
+    const r = readout(get().mix?.position() ?? nowTick());
     if (pos.current && pos.current.textContent !== r.pos) pos.current.textContent = r.pos;
     if (time.current && time.current.textContent !== r.time) time.current.textContent = r.time;
   }), []);
@@ -86,7 +88,15 @@ function Display({ compact }: { compact?: boolean }) {
 }
 
 function Transport({ big }: { big?: boolean }) {
-  const playing = useDaw((s) => s.playing), loop = useDaw((s) => !!s.loop), recording = useDaw((s) => s.recording);
+  const mix = useDaw(s => s.mix), playing = useDaw(s => s.playing), loop = useDaw(s => !!s.loop);
+  return mix ? <PrivateTransport mix={mix} big={big} /> : <Buttons playing={playing} loop={loop} big={big} />;
+}
+function PrivateTransport({ mix, big }: { mix: MixSession; big?: boolean }) {
+  const playing = useStore(mix.state, s => s.playing), loop = useStore(mix.state, s => s.loop);
+  return <Buttons playing={playing} loop={loop} big={big} preview />;
+}
+function Buttons({ big, playing, loop, preview }: { big?: boolean; playing: boolean; loop: boolean; preview?: boolean }) {
+  const recording = useDaw(s => s.recording);
   const sz = big ? 40 : 30, ic = big ? 18 : 15;
   return (
     <div className="transport">
@@ -96,8 +106,8 @@ function Transport({ big }: { big?: boolean }) {
           {playing ? <IconPlayerPauseFilled size={ic} /> : <IconPlayerPlayFilled size={ic} style={{ marginLeft: 1 }} />}
         </ActionIcon>
       </Tooltip>
-      <Tooltip label="Record onto the selected track: a MIDI keyboard on an instrument track, the microphone on an audio track (R)"><ActionIcon size={sz} className={'rec' + (recording ? ' on' : '')} onClick={toggleRecord} aria-label="Record" aria-pressed={recording}><span className="rec-dot" /></ActionIcon></Tooltip>
-      <Tooltip label="Loop the selected clip, or the whole song"><ActionIcon size={sz} className={'tgl' + (loop ? ' on' : '')} onClick={toggleLoop} aria-label="Loop" aria-pressed={loop}><IconRepeat size={ic} /></ActionIcon></Tooltip>
+      {!preview && <Tooltip label="Record onto the selected track: a MIDI keyboard on an instrument track, the microphone on an audio track (R)"><ActionIcon size={sz} className={'rec' + (recording ? ' on' : '')} onClick={toggleRecord} aria-label="Record" aria-pressed={recording}><span className="rec-dot" /></ActionIcon></Tooltip>}
+      <Tooltip label={preview ? 'Loop this slice or the whole mix' : 'Loop the selected clip, or the whole song'}><ActionIcon size={sz} className={'tgl' + (loop ? ' on' : '')} onClick={toggleLoop} aria-label="Loop" aria-pressed={loop}><IconRepeat size={ic} /></ActionIcon></Tooltip>
     </div>
   );
 }
@@ -209,7 +219,11 @@ export function Header({ mobile }: { mobile: boolean }) {
   const [, go] = useLocation();
   const openComments = useDaw((s) => s.comments.filter((c) => c.reaction?.reaction !== 'cleared').length);
   const [menu, setMenu] = useState(false);
-
+  const mix = useDaw(s => !!s.mix), recording = useDaw(s => s.recording);
+  const toggle = <Button size="xs" radius="xl" variant={mix ? 'light' : 'default'} className="mix-toggle" disabled={recording}
+    aria-label={mix ? 'Arrangement' : 'Full mix'} aria-pressed={mix} onClick={() => { setMenu(false); toggleMix(); }}>
+    {mix ? <IconLayoutRows size={16} /> : <IconWaveSine size={16} />}<span>{mix ? 'Arrangement' : 'Full mix'}</span>
+  </Button>;
 
   if (mobile) {
     return (
@@ -224,13 +238,14 @@ export function Header({ mobile }: { mobile: boolean }) {
         <Drawer opened={menu} onClose={() => setMenu(false)} position="right" size="86%" title={<Brand back={false} />} styles={{ content: { background: 'var(--bg2)' }, header: { background: 'var(--bg2)' } }}>
           <Stack gap="lg">
             <Display />
+            {toggle}
             <Group gap="xs" grow>
               <Button leftSection={<IconArrowBackUp size={16} />} disabled={!canUndo} onClick={() => undo(false)}>Undo</Button>
               <Button leftSection={<IconArrowForwardUp size={16} />} disabled={!canRedo} onClick={redo}>Redo</Button>
             </Group>
-            <Group gap="xs" grow>
+            {!mix && <Group gap="xs" grow>
               <Button leftSection={audio ? <IconHeadphones size={16} /> : <IconHeadphonesOff size={16} />} onClick={() => (audio ? audioOff() : audioOn())} color={audio ? 'accent' : undefined} variant={audio ? 'light' : 'default'}>{audio ? 'Audio on' : 'Audio off'}</Button>
-            </Group>
+            </Group>}
             <Stack gap={4}><Text className="label">Listening volume</Text><MonitorVolume wide /></Stack>
             <Divider />
             <Stack gap={6}><Text className="label">MIDI</Text><MidiPanel /></Stack>
@@ -258,7 +273,8 @@ export function Header({ mobile }: { mobile: boolean }) {
       <div className="hdr-center"><Transport /><Display /></div>
       <div className="hdr-side hdr-right">
         <MidiButton />
-        <Listen />
+        {toggle}
+        {mix ? <MonitorVolume /> : <Listen />}
         <Share />
         <More />
         <UserMenu size={32} />

@@ -11,6 +11,7 @@ import { ContextMenuHost } from '../../lib/menu';
 import { useShortcuts } from '../../shortcuts';
 import { Header } from '../Header';
 import { Arrangement } from '../arrange/Arrangement';
+import { FullMix } from '../mix/FullMix';
 import { Panels, MobileNav } from '../Panels';
 import { CommentsSide, CommentsDrawer } from '../Comments';
 import { CommentModal } from '../CommentModal';
@@ -44,7 +45,7 @@ function MobileBody() {
 export function Editor({ pid }: { pid: string }) {
   const mobile = useMediaQuery(MOBILE_QUERY) ?? false;
   const ready = useDaw((s) => s.pid === pid && !!s.project);
-  const sharing = useDaw((s) => s.sharing);
+  const sharing = useDaw((s) => s.sharing), mix = useDaw((s) => s.mix);
   const [error, setError] = useState<{ message: string; missing: boolean } | null>(null);
   useEffect(() => { set({ mobile, headerW: mobile ? 84 : 250 }); }, [mobile]);
   useEffect(() => {
@@ -63,9 +64,14 @@ export function Editor({ pid }: { pid: string }) {
   if (!ready) return <Center h="100dvh"><Loader color="accent" type="bars" size="sm" /></Center>;
 
   return (
-    <Box className="app" data-mobile={mobile || undefined}>
+    <Box className="app" data-mobile={(mobile && !mix) || undefined}>
       <Header mobile={mobile} />
-      {mobile ? (
+      {mix ? (
+        <Box className="work">
+          <FullMix mix={mix} />
+          {mobile ? <CommentsDrawer /> : <CommentsSide />}
+        </Box>
+      ) : mobile ? (
         <Box className="work">
           <Box className="main"><MobileBody /></Box>
           <CommentsDrawer />
@@ -79,7 +85,7 @@ export function Editor({ pid }: { pid: string }) {
           <CommentsSide />
         </Box>
       )}
-      {mobile && <MobileNav />}
+      {mobile && !mix && <MobileNav />}
       <CommentModal />
       <Palette />
       <LibraryDrawer />

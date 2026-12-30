@@ -2,7 +2,8 @@
    bar's height, surface, mark and account menu. Colours come from the theme variables, so the
    same rules serve the light and the dark scheme. */
 
-.page { min-height: 100dvh; display: flex; flex-direction: column; background: var(--bg); overflow: auto; }
+/* The editor locks root scrolling. Keep Projects and Library bounded so they scroll themselves. */
+.page { height: 100dvh; display: flex; flex-direction: column; background: var(--bg); overflow: auto; }
 .page-body { width: 100%; max-width: 1160px; margin: 0 auto; padding: 8px 28px 64px; flex: 1; }
 
 /* ------------------------------------------------------------------ top bar */

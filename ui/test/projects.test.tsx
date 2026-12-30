@@ -1,6 +1,6 @@
 // The projects home and the contributors dialog.
 import { beforeEach, describe, expect, test, vi } from 'vitest';
-import { userEvent } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import { Router } from 'wouter';
 import { ProjectsHome } from '../src/components/projects/ProjectsHome';
 import { ContributorsModal } from '../src/components/projects/ContributorsModal';
@@ -30,6 +30,22 @@ describe('projects home', () => {
     expect(cards[0].textContent).not.toContain('Shared with you'); expect(cards[1].textContent).toContain('Shared with you');
     expect(cards[0].querySelector('svg')).not.toBeNull(); // its cover
     expect(document.title).toBe('Projects — Web DAW');
+  });
+  test('on a phone the project list scrolls to the last card under a sticky top bar', async () => {
+    const { innerWidth, innerHeight } = window;
+    await page.viewport(375, 667);
+    try {
+      await renderUI(<div style={{ width: '100vw' }}><ProjectsHome /></div>);
+      const last = await until(() => document.querySelector('.pcard[role="link"]:last-child'));
+      const list = document.querySelector<HTMLElement>('.page')!;
+      const bar = document.querySelector('.topbar')!;
+      const top = bar.getBoundingClientRect().top;
+      expect(last.getBoundingClientRect().bottom).toBeGreaterThan(window.innerHeight);
+      expect(getComputedStyle(list).overflowY).toBe('auto');
+      list.scrollTop = list.scrollHeight;
+      expect(last.getBoundingClientRect().bottom).toBeLessThanOrEqual(window.innerHeight);
+      expect(bar.getBoundingClientRect().top).toBe(top);
+    } finally { await page.viewport(innerWidth, innerHeight); }
   });
   test('a card opens its project, by click or by Enter', async () => {
     await renderUI(<ProjectsHome />);

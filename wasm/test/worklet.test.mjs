@@ -17,7 +17,7 @@ before(async () => {
     const send = (type, body) => { res.writeHead(200, { 'content-type': type }); res.end(body); };
     if (path === '/') return send('text/html', '<!doctype html><title>engine</title>');
     if (path === '/daw.wasm') return send('application/wasm', readFileSync(WASM));
-    if (path === '/js/engine.js' || path === '/js/worklet.js') return send('text/javascript', readFileSync(join(js, path.slice(4))));
+    if (['/js/engine.js', '/js/worklet.js', '/js/monitor-worker.js'].includes(path)) return send('text/javascript', readFileSync(join(js, path.slice(4))));
     res.writeHead(404).end();
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -121,8 +121,9 @@ test('in real time, the worklet keeps up and answers the transport, notes and st
     let playing = 0;
     for (let i = 0; i < 60; i++) { await sleep(50); playing = Math.max(playing, level()); }
     const mid = { time: ctx.currentTime, ...(await stats()) };
-    node.port.postMessage({ type: 'seek', tick: 960 * 4 * 2 });
+    // stop, then seek: the other way round a block can play between the two messages
     node.port.postMessage({ type: 'play', on: false });
+    node.port.postMessage({ type: 'seek', tick: 960 * 4 * 2 });
     const afterSeek = await stats();
     node.port.postMessage({ type: 'note', track: 'bass', pitch: 48, velocity: 120, on: true });
     let noteLevel = 0;
@@ -171,4 +172,66 @@ test('in Chromium, the engine runs several times faster than real time', async (
   }, { project });
   console.log(`  neon-drive in Chromium: ${r.factor.toFixed(1)}x real time, 99.9% of blocks under ${r.p999.toFixed(2)} ms, worst ${r.max.toFixed(2)} ms (budget 2.67 ms)`);
   assert.ok(r.factor > 3);
+});
+
+test('in Chromium, the Full mix worker streams an audition, its overview peaks and source thumbnails', async () => {
+  const e = await engine();
+  e.apply([
+    { cmd: 'set_project', tempo: 120, length: 8 },
+    { cmd: 'add_track', name: 'Glass', instrument: 'graph', code: 'tone = osc(hz)\nout = .3*tanh(2*tone)' },
+    { cmd: 'add_clip', track: 'glass', start: 0, length: 8, notes: 'A3 1.1.0 2b' },
+  ]);
+  const project = JSON.stringify(e.project()), rev = e.project().revision;
+  e.free();
+  const run = (request) => page.evaluate(async ({ project, request }) => {
+    const module = await WebAssembly.compileStreaming(fetch('/daw.wasm'));
+    const w = new Worker('/js/monitor-worker.js', { type: 'module' });
+    const got = [];
+    await new Promise((resolve) => {
+      w.onmessage = (m) => {
+        const d = m.data;
+        got.push({ type: d.type, pos: d.pos, frames: d.frames, n: (d.samples || d.peaks || []).length, max: Math.max(0, ...(d.samples || d.peaks || [0]).map(Math.abs)), sources: d.sources, message: d.message });
+        if (['done', 'sources', 'error'].includes(d.type)) resolve();
+      };
+      w.postMessage({ module, project, files: {}, request });
+    });
+    w.terminate();
+    return got;
+  }, { project, request });
+  const pcm = await run({ revision: rev, mode: 'pcm', from: 0, to: 2 });
+  assert.deepEqual(pcm[0], { type: 'start', pos: undefined, frames: 48000, n: 0, max: 0, sources: undefined, message: undefined });
+  const blocks = pcm.filter((m) => m.type === 'pcm');
+  assert.equal(blocks.reduce((n, m) => n + m.n / 2, 0), 48000, 'every frame, in blocks');
+  assert.ok(blocks.every((m, i) => i === 0 || m.pos === blocks[i - 1].pos + blocks[i - 1].n / 2), 'contiguous');
+  assert.ok(Math.max(...blocks.map((m) => m.max)) > 0.05, 'the graph instrument sounds');
+  assert.equal(pcm.at(-1).type, 'done');
+  const peaks = await run({ revision: rev, mode: 'peaks', from: 0, to: 2 });
+  assert.equal(peaks.filter((m) => m.type === 'peaks').reduce((n, m) => n + m.n, 0), Math.ceil(48000 / 128));
+  const thumbs = await run({ revision: rev, mode: 'sources', from: 0, to: 2 });
+  assert.deepEqual(Object.keys(thumbs[0].sources), ['glass']);
+  const stale = await run({ revision: rev + 1, mode: 'pcm' });
+  assert.match(stale[0].message, /song changed/);
+});
+
+test('in Chromium, a live audition stays a few seconds ahead of the listener instead of rendering the whole song', async () => {
+  const e = await engine();
+  e.apply([
+    { cmd: 'set_project', tempo: 120, length: 64 },
+    { cmd: 'add_track', name: 'Pad', preset: 'analog_pad' },
+    { cmd: 'add_clip', track: 'pad', start: 0, length: 64, loop: 4, notes: 'C3+E3+G3 1.1.0 1b' },
+  ]);
+  const project = JSON.stringify(e.project()), rev = e.project().revision;
+  e.free();
+  const frames = await page.evaluate(async ({ project, rev }) => {
+    const module = await WebAssembly.compileStreaming(fetch('/daw.wasm'));
+    const w = new Worker('/js/monitor-worker.js', { type: 'module' });
+    let got = 0;
+    w.onmessage = (m) => { if (m.data.type === 'pcm') got += m.data.samples.length / 2; };
+    w.postMessage({ module, project, files: {}, request: { revision: rev, mode: 'live', from: 0, to: 64 } });
+    await new Promise((r) => setTimeout(r, 1500));
+    w.terminate();
+    return got;
+  }, { project, rev });
+  // 32 s of song: after 1.5 s it holds the 4 s lead and a little more, not everything
+  assert.ok(frames > 4 * SR && frames < 7 * SR, `rendered ${(frames / SR).toFixed(1)} s after 1.5 s`);
 });

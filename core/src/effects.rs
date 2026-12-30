@@ -13,6 +13,7 @@ pub struct FxCtx<'a> {
 }
 
 pub trait Effect: Send + Sync {
+    fn graph_mut(&mut self) -> Option<&mut crate::graph::Graph> { None }
     fn set_param(&mut self, name: &str, v: f64);
     fn process(&mut self, buf: &mut [Frame], ctx: &FxCtx);
     /// Processing delay in samples, reported for latency compensation.
@@ -35,6 +36,7 @@ pub fn create_effect(kind: &str, sr: f64) -> Option<Box<dyn Effect>> {
 /// As `create_effect`; `light` lowers the saturator's oversampling from 4x to 2x.
 pub fn create_effect_with(kind: &str, sr: f64, light: bool) -> Option<Box<dyn Effect>> {
     Some(match kind {
+        "graph_fx" => Box::new(crate::graph::Graph::new(sr, true)),
         "eq" => Box::new(Eq::new(sr)),
         "compressor" => Box::new(Compressor::new(sr)),
         "reverb" => Box::new(Reverb::new(sr)),

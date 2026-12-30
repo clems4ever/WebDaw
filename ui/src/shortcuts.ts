@@ -24,6 +24,7 @@ export function useShortcuts() {
       if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
       else if (mod && k === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(false); }
       else if (mod && k === 'y') { e.preventDefault(); redo(); }
+      else if (s.mix) { if (!mod && !e.altKey) s.mix.key(e); }
       else if (mod && k === 'd') { e.preventDefault(); duplicateClip(); }
       // clips: copy, cut, paste. Text selected on the page keeps the browser's own copy.
       else if (mod && !e.shiftKey && (k === 'c' || k === 'x') && s.sel.clip && !String(getSelection())) { e.preventDefault(); copyClip(k === 'x'); }

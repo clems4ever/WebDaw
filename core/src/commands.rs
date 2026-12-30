@@ -6,6 +6,8 @@ use crate::time::*;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
+pub mod variation;
+
 #[derive(Clone, Debug, Serialize)]
 pub struct FieldDoc {
     pub name: &'static str,
@@ -38,9 +40,10 @@ pub fn command_docs() -> Vec<CommandDoc> {
         c("add_track", "Add a track. Instrument tracks get an instrument device; bus tracks receive other tracks via `output` or sends.", vec![
             f("name", "string", true, "Display name; the id is derived from it (\"Lead Synth\" -> lead-synth)"),
             f("kind", "string", false, "instrument (default), audio or bus"),
-            f("instrument", "string", false, "Instrument kind for instrument tracks: synth (default), drums or sampler"),
+            f("instrument", "string", false, "Instrument kind for instrument tracks: synth (default), graph, drums or sampler"),
+            f("code", "string", false, "Graph instrument program; see describe graph_code"),
             f("sample", "string", false, "Sampler: one WAV path"),
-            f("zones", "array|object", false, "Sampler: multi-sample map, see add_device"),
+            f("zones", "array|object", false, "Sampler or graph take(): multi-sample map, see add_device"),
             f("preset", "string", false, "Instrument preset name (see describe device:<kind>)"),
             f("params", "object", false, "Instrument param overrides"),
             f("volume_db", "number", false, "Fader, dB"),
@@ -64,22 +67,24 @@ pub fn command_docs() -> Vec<CommandDoc> {
         c("add_device", "Add an effect to a track's chain, or replace the track's instrument.", vec![
             f("track", "id", true, "Track id (use \"master\" for the master chain)"),
             f("kind", "string", true, "Device kind (see describe devices)"),
+            f("code", "string", false, "Native graph or graph_fx program; see describe graph_code"),
             f("preset", "string", false, "Preset name"),
             f("params", "object", false, "Param overrides; enum params accept labels, e.g. {\"mode\":\"tube\"}"),
             f("sidechain", "string", false, "Track id that keys this device (compressor)"),
             f("sample", "string", false, "WAV path relative to the project folder (sampler)"),
-            f("zones", "array|object", false, "Sampler key/velocity map: an array of zones, or {\"folder\":\"samples/piano\",\"match\":\"optional text\"} to map every WAV in a folder. A zone is a path string or {path, root, lo, hi, vel_lo, vel_hi, layer, gain_db, tune}. Root note and velocity layer are read from file names (C3, F#2, vl2, v3, pp..fff) when not given; key ranges split halfway between roots and velocity layers share 1..127 evenly; zones that overlap alternate (round robin). null or [] clears"),
+            f("zones", "array|object", false, "Sampler or graph take() key/velocity map: an array of zones, or {\"folder\":\"samples/piano\",\"match\":\"optional text\"} to map every WAV in a folder. A zone is a path string or {path, root, lo, hi, vel_lo, vel_hi, layer, gain_db, tune}. Root note and velocity layer are read from file names (C3, F#2, vl2, v3, pp..fff) when not given; key ranges split halfway between roots and velocity layers share 1..127 evenly; zones that overlap alternate (round robin). null or [] clears"),
             f("index", "integer", false, "Position in the effect chain; default end"),
         ], r#"{"cmd":"add_device","track":"pad","kind":"compressor","preset":"pump","sidechain":"drums"}"#),
         c("remove_device", "Remove a device.", vec![f("device", "id", true, "Device id, e.g. pad/reverb")], r#"{"cmd":"remove_device","device":"pad/reverb"}"#),
         c("set_device", "Change device params or settings.", vec![
             f("device", "id", true, "Device id"),
             f("params", "object", false, "Params to change"),
+            f("code", "string", false, "Replace a graph or graph_fx program; see describe graph_code"),
             f("preset", "string", false, "Load a preset first (resets other params to defaults)"),
             f("bypass", "bool", false, ""),
             f("sidechain", "string|null", false, "Key track id"),
             f("sample", "string|null", false, "Sample path"),
-            f("zones", "array|object|null", false, "Sampler key/velocity map: an array of zones, or {\"folder\":\"samples/piano\",\"match\":\"optional text\"} to map every WAV in a folder. A zone is a path string or {path, root, lo, hi, vel_lo, vel_hi, layer, gain_db, tune}. Root note and velocity layer are read from file names (C3, F#2, vl2, v3, pp..fff) when not given; key ranges split halfway between roots and velocity layers share 1..127 evenly; zones that overlap alternate (round robin). null or [] clears"),
+            f("zones", "array|object|null", false, "Sampler or graph take() key/velocity map: an array of zones, or {\"folder\":\"samples/piano\",\"match\":\"optional text\"} to map every WAV in a folder. A zone is a path string or {path, root, lo, hi, vel_lo, vel_hi, layer, gain_db, tune}. Root note and velocity layer are read from file names (C3, F#2, vl2, v3, pp..fff) when not given; key ranges split halfway between roots and velocity layers share 1..127 evenly; zones that overlap alternate (round robin). null or [] clears"),
             f("index", "integer", false, "Move within the effect chain"),
         ], r#"{"cmd":"set_device","device":"bass/synth","params":{"cutoff":900,"resonance":0.3}}"#),
         c("set_send", "Send a track's post-fader signal to a bus. Sets the level if the send exists.", vec![
@@ -162,6 +167,16 @@ pub fn command_docs() -> Vec<CommandDoc> {
             f("length", "duration", false, "Set note length"),
             f("length_scale", "number", false, "Multiply note length (e.g. 0.5 for staccato)"),
         ], r#"{"cmd":"edit_notes","clip":"lead/hook","transpose":12}"#),
+        c("vary_slice", "Vary selected sources in a song range. Tone adds automated EQ; melody rewrites complete pitched notes in the range, unrolling affected loops. Audition the same command in the Full mix (rendered by the browser's engine) before applying.", vec![
+            f("from", "position", true, "Start on the song timeline"),
+            f("to", "position", true, "End, exclusive"),
+            f("tracks", "array", true, "Instrument or audio track ids"),
+            f("tone", "bool", false, "Shape the sound of the selected tracks"),
+            f("melody", "bool", false, "Change pitched instrument notes, not drum pads or audio"),
+            f("variant", "integer", true, "Variation 1..8"),
+            f("seed", "integer", false, "Repeatable batch seed (default 0)"),
+            f("idea", "object", false, "Agent proposal: eq [low,mid,high] dB, steps (pitch offsets), or clips [{clip, path?, gain_db?, transpose?, offset?, stretch?}] for complete selected audio clips. With tone and melody off, the proposal determines what changes."),
+        ], r#"{"cmd":"vary_slice","from":0,"to":4,"tracks":["lead"],"tone":true,"melody":true,"variant":1}"#),
         c("set_automation", "Set an automation lane on a track (replaces the lane). Values ramp linearly between points.", vec![
             f("track", "id", true, "Track id"),
             f("target", "string", true, "\"volume\" (dB), \"pan\", or \"<device id>:<param>\" e.g. \"pad/filter:cutoff\""),
@@ -310,13 +325,22 @@ fn make_device(p: &Project, track_id: &str, kind: &str, o: &Map<String, Value>) 
         let hint = suggest(kind, kinds.iter()).map(|s| format!("; did you mean \"{s}\"")).unwrap_or_default();
         format!("unknown device kind \"{kind}\"{hint}. Kinds: {}", kinds.join(", "))
     })?;
-    let mut d = Device { id: unique_id(&format!("{track_id}/{}", kind), &p.all_ids()), kind: kind.to_string(), params: spec.defaults(), bypass: false, sidechain: None, sample: None, zones: vec![], state: None, patch: None };
+    let mut d = Device { id: unique_id(&format!("{track_id}/{}", kind), &p.all_ids()), kind: kind.to_string(), params: spec.defaults(), bypass: false, sidechain: None, sample: None, zones: vec![], state: None, patch: None, code: None };
     apply_device_fields(p, &mut d, o)?;
     Ok(d)
 }
 
 fn apply_device_fields(p: &Project, d: &mut Device, o: &Map<String, Value>) -> R<()> {
     let spec = devices::spec(&d.kind).ok_or("unknown device kind")?;
+    if let Some(src) = crate::graph::default_code(&d.kind) {
+        if o.contains_key("code") || d.code.is_none() {
+            let code = if o.contains_key("code") { get_str(o, "code")? } else { src };
+            crate::graph::validate(&d.kind, code)?;
+            d.code = Some(code.to_owned());
+        }
+    } else if o.contains_key("code") {
+        return Err("code requires a graph instrument or graph_fx effect".into());
+    }
     if let Some(name) = opt_str(o, "preset")? {
         let preset = spec.presets.iter().find(|pr| pr.0 == name).ok_or_else(|| {
             let names: Vec<&str> = spec.presets.iter().map(|pr| pr.0).collect();
@@ -341,6 +365,10 @@ fn apply_device_fields(p: &Project, d: &mut Device, o: &Map<String, Value>) -> R
         d.sidechain = match opt_str(o, "sidechain")? {
             Some(t) => {
                 track_idx(p, t)?;
+                let receiver = d.id.split('/').next().unwrap();
+                if would_cycle(p, t, receiver) {
+                    return Err(format!("sidechain from {t} to {receiver} would create a feedback loop"));
+                }
                 Some(t.to_string())
             }
             None => None,
@@ -350,8 +378,8 @@ fn apply_device_fields(p: &Project, d: &mut Device, o: &Map<String, Value>) -> R
         d.sample = opt_str(o, "sample")?.map(safe_path).transpose()?;
     }
     if let Some(z) = o.get("zones") {
-        if d.kind != "sampler" {
-            return Err(format!("\"zones\" applies to the sampler; {} is a {}", d.id, d.kind));
+        if d.kind != "sampler" && d.kind != "graph" {
+            return Err(format!("\"zones\" applies to sampler or graph; {} is a {}", d.id, d.kind));
         }
         d.zones = parse_zones(z)?;
     }
@@ -513,8 +541,13 @@ fn would_cycle(p: &Project, from: &str, to: &str) -> bool {
         }
         seen.push(id.clone());
         if let Some(t) = p.track(&id) {
-            if let Some(o) = &t.output {
-                stack.push(o.clone());
+            if t.kind != TrackKind::Master {
+                stack.push(t.output.as_deref().unwrap_or("master").to_owned());
+            }
+            for receiver in &p.tracks {
+                if receiver.effects.iter().any(|d| d.sidechain.as_ref() == Some(&id)) {
+                    stack.push(receiver.id.clone());
+                }
             }
             for s in &t.sends {
                 stack.push(s.target.clone());
@@ -730,18 +763,18 @@ pub fn apply_command(p: &mut Project, cmd: &Value) -> R<Value> {
             }
             if kind == TrackKind::Instrument {
                 let ik = opt_str(o, "instrument")?.unwrap_or("synth");
-                let spec = devices::spec(ik).filter(|s| s.instrument).ok_or_else(|| format!("\"{ik}\" is not an instrument; use synth, drums or sampler"))?;
+                let spec = devices::spec(ik).filter(|s| s.instrument).ok_or_else(|| format!("\"{ik}\" is not an instrument; use synth, graph, drums or sampler"))?;
                 let mut sub = Map::new();
-                for k in ["preset", "params", "sample", "zones"] {
+                for k in ["preset", "params", "sample", "zones", "code"] {
                     if let Some(v) = o.get(k) {
                         sub.insert(k.to_string(), v.clone());
                     }
                 }
-                let mut d = Device { id: format!("{id}/{}", ik), kind: spec.kind.to_string(), params: spec.defaults(), bypass: false, sidechain: None, sample: None, zones: vec![], state: None, patch: None };
+                let mut d = Device { id: format!("{id}/{}", ik), kind: spec.kind.to_string(), params: spec.defaults(), bypass: false, sidechain: None, sample: None, zones: vec![], state: None, patch: None, code: None };
                 apply_device_fields(p, &mut d, &sub)?;
                 t.instrument = Some(d);
-            } else if o.contains_key("instrument") || o.contains_key("preset") || o.contains_key("params") {
-                return Err("instrument, preset and params only apply to instrument tracks".into());
+            } else if o.contains_key("instrument") || o.contains_key("preset") || o.contains_key("params") || o.contains_key("code") {
+                return Err("instrument, preset, code and params only apply to instrument tracks".into());
             }
             // keep the master last
             let master_pos = p.tracks.iter().position(|t| t.kind == TrackKind::Master).unwrap_or(p.tracks.len());
@@ -1173,6 +1206,7 @@ pub fn apply_command(p: &mut Project, cmd: &Value) -> R<Value> {
             sort_notes(&mut clip.notes);
             Ok(json!({ "changed": changed }))
         }
+        "vary_slice" => variation::apply(p, o),
         "set_automation" => {
             let tid = get_str(o, "track")?.to_string();
             let ti = track_idx(p, &tid)?;

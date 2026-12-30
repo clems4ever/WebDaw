@@ -86,6 +86,9 @@ pub struct Device {
     /// Name of the patch `state` came from, for display.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub patch: Option<String>,
+    /// A native graph / graph_fx program. No filesystem or host code access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
 }
 
 /// One sample in a sampler's key/velocity map. Zones that overlap are played in rotation

@@ -566,7 +566,11 @@ fn song_endpoints() {
     let key = payload["reaction"]["key"].as_str().unwrap();
     let wrong = send("POST", &react_url, None, &[], Some(json!({"reaction": "eyes", "key": "nope"}).to_string().as_bytes()), "application/json");
     assert_eq!(wrong.status, 403);
-    let ok = send("POST", &react_url, None, &[], Some(json!({"reaction": "eyes", "key": key, "actor": "claude"}).to_string().as_bytes()), "application/json");
+    let answer = |reply: &str| send("POST", &react_url, None, &[], Some(json!({"reaction":"eyes", "key":key, "actor":"claude", "reply":reply}).to_string().as_bytes()), "application/json");
+    assert_eq!(answer(&"a".repeat(4001)).status, 400);
+    let ok = answer("  Which vocal take?  ");
+    assert_eq!(ok.json()["reply"]["text"], "Which vocal take?");
+    assert!(ok.json().get("key").is_none());
     assert_eq!(ok.json()["reaction"]["by"], "claude");
     assert_eq!(send("POST", &format!("{}/hooks/projects/nope/comments/{cid}/reaction", env.url), None, &[], Some(json!({"reaction": "eyes", "key": key}).to_string().as_bytes()), "application/json").status, 403);
     let r = ada.post(&format!("{base}/comments/{cid}/reaction"), json!({"reaction": "cleared"}));
@@ -575,7 +579,178 @@ fn song_endpoints() {
     assert_eq!(ada.post(&format!("{base}/comments/unknown/reaction"), json!({"reaction": "eyes"})).status, 404);
     let list = ada.get(&format!("{base}/comments")).json();
     assert_eq!(list["comments"][0]["reaction"]["reaction"], "cleared");
+    assert_eq!(list["comments"][0]["reply"]["text"], "Which vocal take?");
+    assert_eq!(list["comments"][0]["reply"]["by"], "claude");
     assert!(list["comments"][0].get("key").is_none(), "the key is the receiver's alone");
+
+    // a reply is shown under the comment; a comment carries a checkpoint the song can go back to
+    let tracks = |c: &Client| c.get(&format!("{base}/state")).json()["project"]["tracks"].as_array().unwrap().len();
+    let before = tracks(&ada);
+    let r = ada.post(&format!("{base}/comments"), json!({"text": "add two pads, please"}));
+    let cid = r.json()["id"].as_str().unwrap().to_string();
+    let payload = received.lock().unwrap().last().unwrap().clone();
+    let (react_url, key) = (payload["reaction"]["url"].as_str().unwrap().to_string(), payload["reaction"]["key"].as_str().unwrap().to_string());
+    let keyed = |body: Value| send("POST", &react_url, None, &[], Some(body.to_string().as_bytes()), "application/json");
+    assert_eq!(ada.post(&format!("{base}/comments/{cid}/revert"), json!({})).status, 400, "nothing has changed yet");
+    assert_eq!(ada.post(&format!("{base}/commands"), json!({"commands": [{"cmd": "add_track", "name": "Pad 1"}, {"cmd": "add_track", "name": "Pad 2"}], "actor": "claude"})).status, 200);
+    assert_eq!(tracks(&ada), before + 2);
+    assert_eq!(keyed(json!({"reaction": "cleared", "key": key, "actor": "claude", "reply": "x".repeat(4001)})).status, 400);
+    let done = keyed(json!({"reaction": "cleared", "key": key, "actor": "claude", "reply": "  Added Pad 1 and Pad 2.  "}));
+    assert_eq!(done.json()["reply"], json!({"text": "Added Pad 1 and Pad 2.", "by": "claude", "time": done.json()["reply"]["time"]}));
+    let c = ada.get(&format!("{base}/comments")).json()["comments"].as_array().unwrap().iter().find(|c| c["id"] == cid.as_str()).unwrap().clone();
+    assert_eq!((c["checkpoint"].clone(), c["reply"]["text"].clone(), c["reverted"].clone()), (json!(true), json!("Added Pad 1 and Pad 2."), Value::Null));
+    let r = ada.post(&format!("{base}/comments/{cid}/revert"), json!({}));
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["reverted"]["by"], "Ada Lovelace");
+    assert_eq!(tracks(&ada), before, "back to the state the comment was made on");
+    let history = ada.get(&format!("{base}/history")).json();
+    assert!(history["history"].as_array().unwrap().last().unwrap()["label"].as_str().unwrap().starts_with("revert to before the comment"));
+    // the revert is one step: undo brings the agent's work back
+    assert_eq!(ada.post(&format!("{base}/undo"), json!({})).status, 200);
+    assert_eq!(tracks(&ada), before + 2);
+    assert_eq!(ada.post(&format!("{base}/comments/unknown/revert"), json!({})).status, 404);
+    // a comment from before checkpoints were kept cannot be reverted
+    let old = list["comments"][0]["id"].as_str().unwrap();
+    std::fs::remove_file(env.data.join("projects").join(&id).join(".checkpoints").join(format!("{old}.json"))).unwrap();
+    assert_eq!(ada.post(&format!("{base}/comments/{old}/revert"), json!({})).status, 404);
+}
+
+#[test]
+fn mix_branches_belong_to_one_project_and_callbacks_can_only_propose() {
+    let env = start(vec![FakeUser::new("Ada", "ada@example.com"), FakeUser::new("Other", "other@example.com")]);
+    let ada = env.sign_in("ada@example.com");
+    let other = env.sign_in("other@example.com");
+    let id = new_project(&ada, "Branches");
+    let base = format!("/api/projects/{id}");
+    let list = format!("{base}/branches");
+    let preview = format!("{base}/mix-preview");
+    let rev = ada.post(&format!("{base}/commands"), json!({"commands":[
+        {"cmd":"add_track","name":"Lead"},
+        {"cmd":"add_clip","track":"lead","start":0,"length":8,"notes":"C4 1.1.0 1/4; E4 2.1.0 1/4"}
+    ]})).json()["revision"].as_i64().unwrap();
+    let spec = json!({"revision":rev,"from":0,"to":4,"tracks":["lead"],"tone":true,"melody":false,"agent":false});
+    let listen = json!({"revision":rev,"mode":"sources","from":0,"to":4});
+    assert_eq!(other.get(&list).status, 404);
+    assert_eq!(other.post(&list, spec.clone()).status, 404);
+    // the server makes no sound: auditions are rendered by the browser's engine (daw::monitor)
+    assert_ne!(ada.post(&preview, listen).status, 200);
+    let local = ada.post(&list, spec.clone()).json();
+    let local_id = local["id"].as_str().unwrap();
+    assert_eq!(local["takes"].as_array().unwrap().len(), 4);
+    // a take is a command the browser's engine can audition on the song as it is
+    let song: daw::model::Project = serde_json::from_value(ada.get(&format!("{base}/state")).json()["project"].clone()).unwrap();
+    let take = daw::monitor::request(&song, &json!({"revision":rev,"mode":"pcm","variation":local["takes"][0]["command"]})).unwrap();
+    assert!(!take.frames.is_empty());
+    assert_eq!(ada.get(&format!("{base}/state")).json()["transport"]["playing"], false);
+    let mut request = spec;
+    request["agent"] = json!(true);
+    request["count"] = json!(2);
+    assert_eq!(ada.post(&list, request.clone()).status, 400, "no webhook");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let hook = env.rt.block_on(async move {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/hook", l.local_addr().unwrap());
+        let app = axum::Router::new().route("/hook", axum::routing::post(move |axum::Json(v): axum::Json<Value>| async move {
+            tx.send(v).unwrap();
+            "ok"
+        }));
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        url
+    });
+    assert_eq!(ada.post(&format!("{base}/webhook"), json!({"url":hook})).status, 200);
+    let queue = |body| {
+        let group = ada.post(&list, body).json();
+        assert_eq!(group["status"], "pending");
+        let event = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(event["id"], group["id"]);
+        assert_eq!(event["author"], "Ada");
+        assert_eq!(event["project"]["id"], id);
+        assert_eq!(event["event"], "mix_branch");
+        event
+    };
+    let first = queue(request.clone());
+    request["from"] = json!(4);
+    request["to"] = json!(8);
+    let second = queue(request);
+    env._server.hub.close(&id); // callback survives release and reopening of the project
+    assert!(!ada.get(&list).body.contains(first["callback"]["key"].as_str().unwrap()));
+    let done = |job: &Value, key: &Value, takes: Value| {
+        let url = job["callback"]["url"].as_str().unwrap();
+        assert_eq!(url, format!("{}/hooks/projects/{id}/branches/{}", env.url, job["id"].as_str().unwrap()));
+        send("POST", url, None, &[], Some(json!({"key":key,"takes":takes}).to_string().as_bytes()), "application/json").status
+    };
+    let a = &first["callback"]["key"];
+    let b = &second["callback"]["key"];
+    let ideas = json!([{"name":"Dark","eq":[0,1,-2]}, {"name":"Light","eq":[0,0,2]}]);
+    assert_eq!(done(&second, a, ideas.clone()), 403);
+    let mut injected = ideas.clone();
+    injected[1]["cmd"] = json!("remove_track");
+    assert_eq!(done(&second, b, injected), 400);
+    assert_eq!(done(&second, b, ideas.clone()), 204);
+    assert_eq!(done(&second, b, ideas.clone()), 403);
+    let groups = ada.get(&list).json()["groups"].clone();
+    assert_eq!(groups[1]["status"], "pending");
+    assert_eq!(groups[2]["status"], "ready");
+    let apply = format!("{list}/{}/apply", second["id"].as_str().unwrap());
+    let choice = json!({"take":2,"expected_revision":rev});
+    assert_eq!(other.post(&apply, choice.clone()).status, 404);
+    assert_eq!(ada.post(&apply, json!({"take":2,"expected_revision":rev-1})).status, 409);
+    assert_eq!(ada.post(&apply, choice).json()["revision"], rev + 1);
+    assert_eq!(ada.get(&list).json()["groups"].as_array().unwrap().len(), 2);
+    assert_eq!(ada.post(&format!("{base}/undo"), json!({})).status, 200);
+    for bid in [first["id"].as_str().unwrap(), local_id] {
+        assert_eq!(ada.post(&format!("{list}/{bid}/discard"), json!({})).status, 204);
+    }
+    assert_eq!(done(&first, a, ideas), 403);
+    assert_eq!(ada.get(&list).json()["groups"], json!([]));
+
+    // A plain comment on recorded audio is a proposal, not a mandatory EQ
+    // recipe and not a live edit. Only this job's recordings can be used.
+    let folder = env.data.join("projects").join(&id);
+    let write = |path: &std::path::Path, level: f64| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, daw::wav::encode(&vec![[level; 2]; 4800], 48000, daw::wav::BitDepth::F32, false)).unwrap();
+    };
+    write(&folder.join("audio/source.wav"), 0.1);
+    let rev = ada.post(&format!("{base}/commands"), json!({"commands":[
+        {"cmd":"add_track","name":"Voice","kind":"audio"},
+        {"cmd":"add_audio_clip","track":"voice","start":0,"length":1,"path":"audio/source.wav","transpose":-9},
+        {"cmd":"add_audio_clip","track":"voice","start":3,"length":2,"path":"audio/source.wav","name":"Edge"}
+    ]})).json()["revision"].as_i64().unwrap();
+    let mut request = json!({"revision":rev,"from":0,"to":4,"tracks":["voice"],"tone":false,"melody":false,"count":1,"agent":true,"text":"   "});
+    assert_eq!(ada.post(&list, request.clone()).status, 400);
+    request["text"] = json!("Replace the voice using the opening vocals as a reference");
+    request["agent"] = json!(false);
+    assert_eq!(ada.post(&list, request.clone()).status, 400);
+    request["agent"] = json!(true);
+    let job = queue(request.clone());
+    assert_eq!(job["text"], request["text"]);
+    assert_eq!(job["sources"][0]["clips"][0]["id"], "voice/source");
+    let key = &job["callback"]["key"];
+    let bid = job["id"].as_str().unwrap();
+    let path = format!("audio/branches/{bid}/take.wav");
+    let submit = |change:Value| done(&job, key, json!([{"name":"Fresh recording","clips":[change]}]));
+    assert_eq!(submit(json!({"clip":"voice/source","path":"audio/source.wav"})), 400);
+    assert_eq!(submit(json!({"clip":"voice/source","path":"audio/branches/another/take.wav"})), 400);
+    assert_eq!(submit(json!({"clip":"voice/edge","gain_db":1})), 400);
+    assert_eq!(submit(json!({"clip":"voice/source","cmd":"remove_track"})), 400);
+    assert_eq!(submit(json!({"clip":"voice/source","path":path})), 400);
+    write(&folder.join(&path), 0.3);
+    assert_eq!(submit(json!({"clip":"voice/source","path":path})), 204);
+    let command = ada.get(&list).json()["groups"][0]["takes"][0]["command"].clone();
+    assert_eq!(command["tone"], false);
+    assert!(command["idea"].get("eq").is_none());
+    let song: daw::model::Project = serde_json::from_value(ada.get(&format!("{base}/state")).json()["project"].clone()).unwrap();
+    assert!(daw::monitor::request(&song, &json!({"mode":"pcm","revision":rev,"variation":command})).is_ok());
+    let audio = || ada.get(&format!("{base}/state")).json()["project"]["tracks"].as_array().unwrap().iter()
+        .find(|t| t["id"] == "voice").unwrap()["clips"][0]["audio"].clone();
+    let old = audio();
+    assert_eq!(old["path"], "audio/source.wav");
+    assert_eq!(ada.post(&format!("{list}/{bid}/apply"), json!({"take":1,"expected_revision":rev})).status, 200);
+    assert_eq!(audio()["path"], path);
+    assert_eq!(audio()["transpose"], 0.0);
+    assert_eq!(ada.post(&format!("{base}/undo"), json!({})).status, 200);
+    assert_eq!(audio(), old);
 }
 
 #[test]

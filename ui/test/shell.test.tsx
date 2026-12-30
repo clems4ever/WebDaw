@@ -181,8 +181,9 @@ describe('comments', () => {
   beforeEach(async () => {
     server.comments = [
       { id: 'c1', text: 'too loud', author: 'human', time: Date.now() / 1000, revision: 3, target: { kind: 'clip', label: 'Clip “bass a”', track: 'bass', clip: 'bass/a' }, reaction: null },
-      { id: 'c2', text: 'fixed', author: 'claude', time: 1_600_000_000, target: undefined, reaction: { reaction: 'cleared', by: 'claude', time: 1_600_000_100 } },
+      { id: 'c2', text: 'fixed', author: 'claude', time: 1_600_000_000, target: undefined, reaction: { reaction: 'cleared', by: 'claude', time: 1_600_000_100 }, reply: { text: 'Lowered the bass by 3 dB.', by: 'claude', time: 1_600_000_100 }, checkpoint: true, revision: 1 },
       { id: 'c3', text: 'looking', author: 'human', time: 1_600_000_000, reaction: { reaction: 'eyes', by: 'claude', time: 1_600_000_050 } },
+      { id: 'c4', text: 'new vocal', author: 'human', time: 1_600_000_000, reaction: { reaction: 'eyes', by: 'pi', time: 1_600_000_051 }, reply: { by: 'pi', text: 'Which take?', time: 1_600_000_051 } },
     ];
     await loadSong(); await A.fetchComments();
   });
@@ -191,6 +192,8 @@ describe('comments', () => {
     (await btn(/Comments/)).click();
     await until(() => document.body.textContent!.includes('too loud'));
     expect(document.body.textContent).toContain('👀 claude');
+    expect(document.body.textContent).toContain('Which take?');
+    expect(document.body.textContent).toContain('Replied');
     expect(document.body.textContent).toContain('✓ claude');
     expect(document.body.textContent).toContain('sent');
     (await btn(/Clip “bass a”/)).click();
@@ -199,6 +202,31 @@ describe('comments', () => {
     (await btn('Comment on the selection')).click();
     expect(get().composing).not.toBeNull();
     (await btn(/Comments/)).click(); expect(get().commentsOpen).toBe(false);
+  });
+  test('a reply is shown under its comment, and Revert puts the song back after asking', async () => {
+    set({ commentsOpen: true });
+    await renderUI(<CommentsSide />);
+    await until(() => document.querySelector('.comment-reply'));
+    const replies = [...document.querySelectorAll('.comment-reply')].map((el) => el.textContent);
+    expect(replies).toEqual([expect.stringContaining('Which take?'), expect.stringContaining('Lowered the bass by 3 dB.')]);
+    // only a comment with a checkpoint can be reverted
+    expect([...document.querySelectorAll('button')].filter((b) => b.textContent === 'Revert').length).toBe(1);
+    const dialogButton = (label: string) => until(() => [...document.querySelectorAll<HTMLElement>('.mantine-Modal-content button')].find((b) => b.textContent === label));
+    (await btn('Revert')).click();
+    (await dialogButton('Cancel')).click();
+    await until(() => !document.querySelector('.mantine-Modal-content'));
+    expect(server.songCalls('/comments/c2/revert').length).toBe(0);
+    (await btn('Revert')).click();
+    expect((await until(() => document.querySelector('.mantine-Modal-content')))!.textContent).toContain('taken back');
+    const revision = get().project!.revision;
+    (await dialogButton('Revert')).click();
+    await until(() => server.songCalls('/comments/c2/revert').length === 1 && get().project!.revision > revision);
+    await until(() => document.body.textContent!.includes('Reverted by human'));
+    expect(await btn('Revert again')).toBeTruthy();
+    // a comment that cannot be reverted says why
+    server.comments[1].checkpoint = false;
+    (await btn('Revert again')).click(); (await dialogButton('Revert')).click();
+    await until(() => document.body.textContent!.includes('no checkpoint'));
   });
   test('an empty list', async () => {
     set({ comments: [], commentsOpen: true });

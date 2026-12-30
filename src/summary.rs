@@ -138,6 +138,9 @@ pub fn device_text(d: &Device) -> String {
     if let Some(k) = &d.patch {
         s.push_str(&format!("patch {k}\n"));
     }
+    if let Some(code) = &d.code {
+        s.push_str(&format!("code:\n{code}\n"));
+    }
     for z in &d.zones {
         s.push_str(&format!("zone {} root {} keys {}..{} velocity {}..{}{}\n", z.path, crate::time::pitch_name(z.root), crate::time::pitch_name(z.lo), crate::time::pitch_name(z.hi), z.vel_lo, z.vel_hi, if z.gain_db != 0.0 { format!(" gain {} dB", fmt_num(z.gain_db)) } else { String::new() }));
     }
@@ -187,6 +190,9 @@ pub fn describe(topic: &str) -> Result<String, String> {
         }
         return Ok(s);
     }
+    if topic == "graph_code" {
+        return Ok(crate::graph::HELP.to_owned());
+    }
     if topic == "devices" {
         let mut s = String::new();
         for d in devices::all() {
@@ -215,6 +221,9 @@ pub fn describe(topic: &str) -> Result<String, String> {
                 let v: Vec<String> = vals.iter().map(|(k, x)| format!("{k}={}", d.display(k, *x))).collect();
                 s.push_str(&format!("  {} : {}\n", name, v.join(", ")));
             }
+        }
+        if let Some(code) = crate::graph::default_code(kind) {
+            s.push_str(&format!("\nDefault code:\n{code}\n\n{}", crate::graph::HELP));
         }
         return Ok(s);
     }

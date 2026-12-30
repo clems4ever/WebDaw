@@ -39,6 +39,25 @@ pub struct Rendered {
     pub sample_rate: u32,
 }
 
+/// A private audition of `frames` (at the project's rate), as the Full mix hears it, delivered
+/// to `sink` a block at a time until it returns false. See `crate::monitor`.
+pub fn preview(project: Arc<Project>, dir: &Path, frames: std::ops::Range<usize>, sink: impl FnMut(&[Frame]) -> bool) {
+    preview_solo(project, dir, frames, &[], sink);
+}
+
+/// As `preview`, hearing only the instrument and audio tracks in `solo` (all when empty).
+pub fn preview_solo(project: Arc<Project>, dir: &Path, frames: std::ops::Range<usize>, solo: &[String], mut sink: impl FnMut(&[Frame]) -> bool) {
+    let sample_rate = project.sample_rate;
+    let req = crate::monitor::Request { project, mode: crate::monitor::Mode::Pcm, frames, solo: solo.to_vec() };
+    let mut p = crate::monitor::Preview::new(&req, Arc::new(Dir(dir.to_path_buf())));
+    debug_assert_eq!(p.sample_rate, sample_rate);
+    while let Some(block) = p.next_block() {
+        if !sink(block) {
+            break;
+        }
+    }
+}
+
 /// Render a project whose files are in the folder `dir`.
 pub fn render(project: &Project, dir: &Path, opts: &RenderOpts) -> Rendered {
     render_with(project, Arc::new(Dir(dir.to_path_buf())), opts)

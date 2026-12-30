@@ -366,3 +366,39 @@ test('light mode: switched on mid-song it keeps playing from the same place, sou
   assert.ok(after > 0.001, 'still sounding');
   for (const e of [full, light]) e.free();
 });
+
+test('the Full mix: private auditions and source thumbnails come from the engine here, graph instruments included', async () => {
+  const e = await engine();
+  e.apply([
+    { cmd: 'set_project', tempo: 120, length: 8 },
+    { cmd: 'add_track', name: 'Lead', preset: 'pluck', pan: -1 },
+    { cmd: 'add_clip', track: 'lead', start: 0, length: 8, loop: 2, notes: 'C4 1.1.0 1/8; D4 1.1.480 1/8; E4 1.2.0 1/8; G4 1.2.480 1/8' },
+    // an instrument written as a program (an agent's, say): compiled and run by this engine
+    { cmd: 'add_track', name: 'Glass', instrument: 'graph', code: 'tone = osc(hz)\nout = .3*tanh(2*tone)*exp(-t*3)', pan: 1 },
+    { cmd: 'add_clip', track: 'glass', start: 0, length: 8, notes: 'C3 1.1.0 2b' },
+    { cmd: 'add_track', name: 'Rest' },
+  ]);
+  const p = e.project(), rev = p.revision;
+  // a range in beats: as many frames as it lasts at the project's rate, delivered in blocks
+  const { frames } = e.monitorStart({ revision: rev, mode: 'pcm', from: 1, to: 3 });
+  assert.equal(frames, 48000);
+  const take = () => { const out = []; for (let b = e.monitorNext(); b; b = e.monitorNext()) out.push(...b); return Float32Array.from(out); };
+  const all = take();
+  assert.equal(all.length, 48000 * 2);
+  assert.equal(e.monitorNext(), null, 'complete');
+  // solo: only the graph instrument, panned right
+  e.monitorStart({ revision: rev, mode: 'pcm', from: 1, to: 3, solo: ['glass'] });
+  const glass = take();
+  let left = 0, right = 0;
+  for (let i = 0; i < glass.length; i += 2) { left = Math.max(left, Math.abs(glass[i])); right = Math.max(right, Math.abs(glass[i + 1])); }
+  assert.ok(right > 0.01 && left < 1e-6, `graph instrument alone, on the right: L ${left} R ${right}`);
+  // thumbnails of the audible sources (the silent one left out)
+  const { sources } = e.monitorStart({ revision: rev, mode: 'sources', from: 1, to: 3 });
+  assert.deepEqual(Object.keys(sources).sort(), ['glass', 'lead']);
+  assert.ok(sources.lead.length === 1024 && sources.lead.includes(255));
+  // a request for another revision, or that does not fit, says why
+  assert.throws(() => e.monitorStart({ revision: rev + 1, mode: 'pcm' }), /song changed/);
+  assert.throws(() => e.monitorStart({ revision: rev, mode: 'pcm', solo: ['master'] }), /soloed/);
+  assert.throws(() => e.monitorStart({ revision: rev, mode: 'sources' }), /slice/);
+  e.free();
+});

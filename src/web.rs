@@ -4,6 +4,8 @@
 //! People sign in with Google (OAuth 2.0) and get a session cookie; they reach the projects
 //! they own or contribute to. Agents use one project with its agent token.
 
+pub(crate) mod branches;
+
 use crate::api::gen::{self, *};
 use crate::app::App;
 use crate::auth::{self, OAuthProvider, OAUTH_COOKIE, SESSION_COOKIE};
@@ -321,16 +323,20 @@ fn deliver(url: &str, payload: &Value) -> Result<u16, String> {
         Ok(r) => Ok(r.status()),
         Err(ureq::Error::Status(code, r)) => {
             let said: String = r.into_string().unwrap_or_default().trim().chars().take(200).collect();
-            Err(format!("the webhook refused the comment: HTTP {code}{}", if said.is_empty() { String::new() } else { format!(" ({said})") }))
+            Err(format!("the webhook refused the request: HTTP {code}{}", if said.is_empty() { String::new() } else { format!(" ({said})") }))
         }
         Err(e) => Err(format!("the webhook could not be reached: {e}")),
     }
 }
 
-/// React to a comment. With `key` (the webhook receiver), an unknown comment and a wrong key
-/// look the same.
-fn react(app: &Arc<App>, id: &str, reaction: &str, key: Option<&str>, actor: &str) -> Result<JsonObject, ApiError> {
+/// React to a comment, optionally with a reply shown under it. With `key` (the webhook
+/// receiver), an unknown comment and a wrong key look the same.
+fn react(app: &Arc<App>, id: &str, reaction: &str, reply: Option<&str>, key: Option<&str>, actor: &str) -> Result<JsonObject, ApiError> {
     let time = db::now();
+    let reply = reply.map(str::trim).filter(|r| !r.is_empty());
+    if reply.is_some_and(|r| r.chars().count() > 4000) {
+        return Err(ApiError::bad_request("a reply can be at most 4000 characters"));
+    }
     let comment = {
         let mut list = app.comments.lock().unwrap();
         let found = list.iter_mut().find(|c| c["id"] == id);
@@ -345,7 +351,11 @@ fn react(app: &Arc<App>, id: &str, reaction: &str, key: Option<&str>, actor: &st
         if !REACTIONS.contains(&reaction) {
             return Err(ApiError::bad_request(format!("\"reaction\" must be one of: {}", REACTIONS.join(", "))));
         }
+        // A later reaction without text must not erase the agent's answer.
         c["reaction"] = json!({"reaction": reaction, "by": actor, "time": time});
+        if let Some(text) = reply {
+            c["reply"] = json!({"text": text, "by": actor, "time": time});
+        }
         without_key(c)
     };
     app.save_comments();
@@ -974,6 +984,33 @@ impl Api for Server {
         }
     }
 
+    async fn list_branches(&self, who: Who, req: Req, params: ListBranchesParams) -> Result<BranchList, ApiError> {
+        self.access(&who, &params.pid, &req.headers, None)?;
+        Ok(branches::list(self.app(&params.pid)?.as_ref()))
+    }
+
+    async fn create_branch(&self, who: Who, req: Req, params: CreateBranchParams, body: SliceSpec) -> Result<SliceBranch, ApiError> {
+        let a = self.access(&who, &params.pid, &req.headers, None)?;
+        branches::create(self.app(&params.pid)?, &a.actor, body)
+    }
+
+    async fn apply_branch(&self, who: Who, req: Req, params: ApplyBranchParams, body: BranchChoice) -> Result<CommandResults, ApiError> {
+        let a = self.access(&who, &params.pid, &req.headers, None)?;
+        branches::apply(self.app(&params.pid)?.as_ref(), &params.bid, &a.actor, body)
+    }
+
+    async fn discard_branch(&self, who: Who, req: Req, params: DiscardBranchParams) -> Result<(), ApiError> {
+        self.access(&who, &params.pid, &req.headers, None)?;
+        branches::discard(self.app(&params.pid)?.as_ref(), &params.bid)
+    }
+
+    async fn complete_branch(&self, _req: Req, params: CompleteBranchParams, body: BranchProposals) -> Result<(), ApiError> {
+        if self.db.project_by_id(&params.pid).map_err(ie)?.is_none() {
+            return Err(branches::refused());
+        }
+        branches::complete(self.app(&params.pid)?.as_ref(), &params.bid, body)
+    }
+
     async fn get_webhook(&self, who: Who, req: Req, params: GetWebhookParams) -> Result<Webhook, ApiError> {
         self.access(&who, &params.pid, &req.headers, None)?;
         Ok(Webhook { url: self.app(&params.pid)?.webhook.lock().unwrap().clone() })
@@ -981,7 +1018,9 @@ impl Api for Server {
 
     async fn set_webhook(&self, who: Who, req: Req, params: SetWebhookParams, body: WebhookSet) -> Result<Webhook, ApiError> {
         self.access(&who, &params.pid, &req.headers, None)?;
-        let url = self.app(&params.pid)?.set_webhook(&body.url).map_err(ApiError::bad_request)?;
+        let app = self.app(&params.pid)?;
+        let url = app.set_webhook(&body.url).map_err(ApiError::bad_request)?;
+        app.emit(json!({"type":"branches"}));
         Ok(Webhook { url })
     }
 
@@ -992,7 +1031,8 @@ impl Api for Server {
         Ok(CommentList { comments })
     }
 
-    /// The comment is posted to the project's webhook as {"event": "comment", "id", "text",
+    /// The song is saved as the comment's checkpoint (what "revert" puts back), then
+    /// the comment is posted to the project's webhook as {"event": "comment", "id", "text",
     /// "author", "time", "project", "target", "context", "source", "reaction": {url, key}}, and
     /// this request succeeds only if the webhook accepted it. A delivered comment is kept beside
     /// the project (`.comments.json`) and open clients are told of it.
@@ -1022,10 +1062,12 @@ impl Api for Server {
         let id = format!("c{:x}-{}", now.as_millis(), NEXT.fetch_add(1, Ordering::Relaxed));
         // The receiver reacts with this address and key, so it never needs other credentials.
         let key = random_key();
+        // the song as it is now: what "revert" on this comment puts back
+        let checkpoint = app.save_checkpoint(&id, &project);
         let payload = json!({
             "event": "comment",
             "id": id,
-            "reaction": {"url": format!("{}/{id}/reaction", app.hooks_url), "key": key},
+            "reaction": {"url": format!("{}/comments/{id}/reaction", app.hooks_url), "key": key},
             "text": text,
             "author": a.actor,
             "time": now.as_secs(),
@@ -1038,9 +1080,10 @@ impl Api for Server {
         {
             let mut list = app.comments.lock().unwrap();
             if list.len() >= COMMENTS_KEPT {
-                list.remove(0);
+                let old = list.remove(0);
+                app.remove_checkpoint(old["id"].as_str().unwrap_or(""));
             }
-            list.push(json!({"id": id, "text": text, "author": a.actor, "time": now.as_secs(), "revision": project.revision, "target": target, "context": context, "reaction": null, "key": key}));
+            list.push(json!({"id": id, "text": text, "author": a.actor, "time": now.as_secs(), "revision": project.revision, "target": target, "context": context, "reaction": null, "checkpoint": checkpoint, "key": key}));
         }
         let sent = tokio::task::spawn_blocking(move || deliver(&url, &payload)).await;
         if matches!(sent, Ok(Ok(_))) {
@@ -1050,6 +1093,7 @@ impl Api for Server {
             }
         } else {
             app.comments.lock().unwrap().retain(|c| c["id"] != id.as_str());
+            app.remove_checkpoint(&id);
         }
         // also after a failure: a reaction that came in meanwhile may have saved the comment
         app.save_comments();
@@ -1062,7 +1106,33 @@ impl Api for Server {
 
     async fn react(&self, who: Who, req: Req, params: ReactParams, body: ReactionRequest) -> Result<JsonObject, ApiError> {
         let a = self.access(&who, &params.pid, &req.headers, body.actor.as_deref())?;
-        react(&self.app(&params.pid)?, &params.cid, body.reaction.as_str(), None, &a.actor)
+        react(&self.app(&params.pid)?, &params.cid, body.reaction.as_str(), body.reply.as_deref(), None, &a.actor)
+    }
+
+    /// The song goes back to the comment's checkpoint: the state saved when the comment was
+    /// made, before anyone acted on it. Everything changed since is taken back, as one step
+    /// that undo restores.
+    async fn revert_comment(&self, who: Who, req: Req, params: RevertCommentParams, body: Option<RevertRequest>) -> Result<JsonObject, ApiError> {
+        let a = self.access(&who, &params.pid, &req.headers, body.and_then(|b| b.actor).as_deref())?;
+        let app = self.app(&params.pid)?;
+        let id = params.cid.as_str();
+        let Some(text) = app.comments.lock().unwrap().iter().find(|c| c["id"] == id).map(|c| c["text"].as_str().unwrap_or("").to_string()) else {
+            return Err(ApiError::not_found(format!("no comment \"{id}\": only the project's latest {COMMENTS_KEPT} comments are kept")));
+        };
+        let Some(saved) = app.load_checkpoint(id) else {
+            return Err(ApiError::not_found("this comment has no checkpoint (it was made before checkpoints were kept), so the song cannot be put back to it"));
+        };
+        let said: String = if text.chars().count() > 60 { text.chars().take(60).collect::<String>() + "…" } else { text };
+        let r = app.restore(saved, &a.actor, &format!("revert to before the comment “{said}”")).map_err(ApiError::bad_request)?;
+        let comment = {
+            let mut list = app.comments.lock().unwrap();
+            let Some(c) = list.iter_mut().find(|c| c["id"] == id) else { return Err(ApiError::not_found("the comment is gone")) };
+            c["reverted"] = json!({"by": a.actor, "time": db::now(), "revision": r["revision"]});
+            without_key(c)
+        };
+        app.save_comments();
+        app.emit(json!({"type": "comment", "comment": comment}));
+        Ok(as_object(comment))
     }
 
     async fn react_with_key(&self, req: Req, params: ReactWithKeyParams, body: ReactionRequest) -> Result<JsonObject, ApiError> {
@@ -1072,7 +1142,7 @@ impl Api for Server {
         }
         let app = self.app(&params.pid)?;
         let actor = actor_of(&req.headers, body.actor.as_deref(), "agent");
-        react(&app, &params.cid, body.reaction.as_str(), Some(body.key.as_deref().unwrap_or("")), &actor)
+        react(&app, &params.cid, body.reaction.as_str(), body.reply.as_deref(), Some(body.key.as_deref().unwrap_or("")), &actor)
     }
 
     async fn socket(&self, who: Who, params: SocketParams, request: Request) -> Response {

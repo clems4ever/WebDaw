@@ -4,6 +4,7 @@
 //  - `live`: values that change many times a second (playhead timing, meters, the socket, the
 //    audio graph) or belong to an in-progress gesture. Not reactive; read on every frame.
 import { create } from 'zustand';
+import type { MixSession } from './mix';
 import type { Comment, CommentContext, CommentTarget, Note, Project, Registry, Tab } from '../lib/types';
 import type { AuthConfig, Member, ProjectInfo, User } from '../api/client';
 
@@ -27,6 +28,8 @@ export interface DawState {
   /** The sample library drawer is open in the editor. */
   libraryOpen: boolean;
   project: Project | null;
+  /** Full mix owns its own transport, selection and preview cache. */
+  mix: MixSession | null;
   canUndo: boolean; canRedo: boolean;
   registry: Registry | null;
   sel: Selection;
@@ -69,7 +72,7 @@ const storedVolume = Number(localStorage.getItem('daw-monitor-volume') ?? 80);
 
 export const useDaw = create<DawState>(() => ({
   authConfig: null, me: undefined, pid: null, info: null, members: [], sharing: null, libraryOpen: false,
-  project: null, canUndo: false, canRedo: false, registry: null,
+  project: null, mix: null, canUndo: false, canRedo: false, registry: null,
   sel: { track: null, clip: null },
   playing: false, loop: null,
   tab: 'mixer', mobileView: 'arrange', autoView: 'all', autoTarget: 'volume',

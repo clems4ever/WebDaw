@@ -66,6 +66,12 @@ export interface CommentContext {
 export interface Comment {
   id: string; text: string; author: string; time: number; revision?: number;
   target?: CommentTarget; context?: CommentContext; reaction?: Reaction | null;
+  /** What the receiver answered: what it changed, or why it changed nothing. */
+  reply?: { text: string; by: string; time: number } | null;
+  /** The song was saved when the comment was made, so it can be put back to that state. */
+  checkpoint?: boolean;
+  /** Set once someone has put the song back to the comment's checkpoint. */
+  reverted?: { by: string; time: number; revision?: number } | null;
 }
 
 export interface Peaks { seconds: number; peaks: number[] }

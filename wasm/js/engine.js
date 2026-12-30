@@ -205,5 +205,24 @@ export class DawEngine {
     return new Float32Array(this.x.memory.buffer, this.x.daw_out(this.s), n * 2).slice();
   }
 
+  /** Start a private audition of the loaded project (the Full mix): request
+   *  {revision, mode: 'pcm'|'peaks'|'sources', from?, to?, solo?, variation?} in beats. Returns
+   *  {frames} (then read blocks with monitorNext), or {sources: {track: [0..255]}}. Throws with
+   *  the reason when the request does not fit the project. */
+  monitorStart(request) {
+    const n = Number(this.#with(enc.encode(JSON.stringify(request)), (p, l) => this.x.daw_monitor_start(this.s, p, l)));
+    if (n === -1) throw new Error(this.#text());
+    if (n === -2) return { sources: JSON.parse(this.#text()) };
+    return { frames: n };
+  }
+
+  /** The audition's next block (interleaved stereo, a view valid until the next call; it can be
+   *  empty while warming up), or null when it is complete. */
+  monitorNext() {
+    const n = Number(this.x.daw_monitor_next(this.s));
+    if (n < 0) return null;
+    return new Float32Array(this.x.memory.buffer, this.x.daw_out(this.s), n * 2);
+  }
+
   free() { if (this.s) { this.x.daw_drop(this.s); this.s = 0; } }
 }

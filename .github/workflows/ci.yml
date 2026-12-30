@@ -2,7 +2,9 @@ name: CI
 
 # Every push and pull request: the API spec and its generated code agree, the server and the UI
 # each build, pass lint, and pass their tests with at least 85% coverage, and the Docker image
-# builds. A push to dev that passes all of it publishes the image (master only mirrors upstream).
+# builds. A push to the publishing branch that passes all of it publishes the image: the
+# repository's default branch, or the one named by the repository variable PUBLISH_BRANCH
+# (a fork whose default branch mirrors another repository sets it to its own integration branch).
 on:
   push:
     branches: [main, master, dev]
@@ -24,6 +26,8 @@ jobs:
       - run: npm ci
       # the Rust routes, the served JSON and the UI's client types match openapi.yaml
       - run: node generate.mjs --check
+      - name: Comment and mix-branch routing
+        run: node --test ../scripts/comment-bridge.test.mjs
 
   server:
     name: Server (build, lint, tests, coverage)
@@ -119,10 +123,10 @@ jobs:
           cache-to: type=gha,mode=max
 
   publish:
-    # ghcr.io/<owner>/webdaw, tagged latest, dev and sha-<commit>
+    # ghcr.io/<owner>/webdaw, tagged latest, <branch> and sha-<commit>
     name: Publish image
     needs: [api, server, ui, wasm, docker]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    if: github.event_name == 'push' && github.ref_name == (vars.PUBLISH_BRANCH || github.event.repository.default_branch)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -134,7 +138,7 @@ jobs:
         run: |
           image="ghcr.io/$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')/webdaw"
           sha="$(git rev-parse --short=7 HEAD)"
-          echo "tags=$image:latest,$image:dev,$image:sha-$sha" >> "$GITHUB_OUTPUT"
+          echo "tags=$image:latest,$image:${{ github.ref_name }},$image:sha-$sha" >> "$GITHUB_OUTPUT"
           echo "created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3

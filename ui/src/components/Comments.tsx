@@ -1,12 +1,13 @@
 // The Comments section: what was said about the song, newest first, with the receiver's reaction.
-// Each comment links back to what it was about (showComment). On a wide screen it is a column on
+// Each comment links back to what it was about (showComment), shows the receiver's reply, and can
+// put the song back to how it was when the comment was made (revertComment). On a wide screen it is a column on
 // the right that folds to a strip; on a phone, a drawer.
 import { Anchor, Badge, Box, Button, Drawer, Group, ScrollArea, Stack, Text, Tooltip, UnstyledButton } from '@mantine/core';
 import { ActorBadge } from './ActorBadge';
-import { IconChevronLeft, IconChevronRight, IconCornerDownRight, IconPlus } from '@tabler/icons-react';
+import { IconArrowBackUp, IconChevronLeft, IconChevronRight, IconCornerDownRight, IconPlus } from '@tabler/icons-react';
 import type { Comment, Reaction } from '../lib/types';
 import { useDaw } from '../state/store';
-import { openComment, selectionTarget, setCommentsOpen, showComment } from '../state/actions';
+import { openComment, revertComment, selectionTarget, setCommentsOpen, showComment } from '../state/actions';
 
 function when(s: number) {
   const d = new Date(s * 1000), t = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -22,7 +23,7 @@ function Item({ c, after }: { c: Comment; after?: () => void }) {
   return (
     <Box p="xs" style={{ borderBottom: '1px solid var(--line)', opacity: cleared ? 0.55 : 1 }}>
       <Group gap={6} mb={4}>
-        <State r={c.reaction} />
+        {c.reply && !cleared ? <Badge size="xs" variant="light" color="cyan">Replied</Badge> : <State r={c.reaction} />}
         <ActorBadge actor={c.author} title={`Written by ${c.author}`} />
         <Text size="xs" c="dimmed" title={c.revision ? `Made on revision ${c.revision} of the song` : undefined}>{when(c.time)}</Text>
       </Group>
@@ -31,6 +32,24 @@ function Item({ c, after }: { c: Comment; after?: () => void }) {
         title="Go back to what this comment was about: the track and clip that were selected, the loop, the playhead and the tab">
         <Group gap={4} wrap="nowrap" align="flex-start"><IconCornerDownRight size={13} style={{ flex: 'none', marginTop: 2 }} /><span>{c.target?.label || 'Show where it was made'}</span></Group>
       </Anchor>
+      {c.reply && (
+        <Box className="comment-reply" mt={8} pl={8} style={{ borderLeft: '2px solid var(--line)' }}>
+          <Group gap={6} mb={2}>
+            <ActorBadge actor={c.reply.by} title={`Reply from ${c.reply.by}`} />
+            <Text size="xs" c="dimmed">{when(c.reply.time)}</Text>
+          </Group>
+          <Text size="sm" style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{c.reply.text}</Text>
+        </Box>
+      )}
+      {c.checkpoint && (
+        <Group gap={8} mt={8} wrap="nowrap">
+          <Button size="compact-xs" variant="default" leftSection={<IconArrowBackUp size={13} />} onClick={() => revertComment(c)}
+            title="Put the song back to how it was when this comment was made. Everything changed since then is taken back; undo brings it back.">
+            {c.reverted ? 'Revert again' : 'Revert'}
+          </Button>
+          {c.reverted && <Text size="xs" c="dimmed">Reverted by {c.reverted.by}, {when(c.reverted.time)}</Text>}
+        </Group>
+      )}
     </Box>
   );
 }

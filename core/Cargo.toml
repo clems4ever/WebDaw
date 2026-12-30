@@ -14,4 +14,6 @@ native = ["dep:rayon"]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
+# seeds for graph programs' noise (pure Rust: fine in WebAssembly)
+blake3 = { version = "1", default-features = false }
 rayon = { version = "1", optional = true }

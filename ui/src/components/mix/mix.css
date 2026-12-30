@@ -1,0 +1,54 @@
+.mix-toggle .mantine-Button-label { gap: 6px; }
+@media (max-width: 1080px) {
+  .hdr-right .mix-toggle { padding: 0 8px; }
+  .hdr-right .mix-toggle .mantine-Button-label > span { display: none; }
+  .hdr-right .monitor .mantine-Slider-root { max-width: 60px; }
+}
+.full-mix { flex: 1; min-width: 0; overflow: auto; padding: clamp(12px, 2.8vw, 46px); background: var(--bg); }
+.full-mix h1 { font-size: clamp(19px, 2vw, 30px); letter-spacing: -.03em; margin: 3px 0; overflow-wrap: anywhere; }
+.mix-kicker { font-weight: 650; color: var(--accent); text-transform: uppercase; letter-spacing: .12em; font-size: 11px; }
+.full-mix label { font-size: 13px; }
+.full-mix select { border: 1px solid var(--strong); color: var(--text); background: var(--bg2); border-radius: 7px; padding: 5px 8px; font-size: 13px; }
+.full-mix progress { display: block; width: 100%; height: 4px; accent-color: var(--accent); margin: 0 0 -4px; position: relative; z-index: 1; }
+.mix-timeline { position: relative; background: var(--deep); border: 1px solid var(--strong); overflow: hidden; border-radius: 12px 12px 0 0; }
+.mix-wave { width: 100%; height: clamp(160px, 29vh, 360px); cursor: crosshair; }
+/* Only horizontal drags select a slice. Let vertical swipes scroll the mix. */
+.mix-timeline .mix-wave { touch-action: pan-y; }
+.mix-head { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--text); pointer-events: none; opacity: .8; }
+.mix-head::before { content: ''; position: absolute; left: -5px; border: 5px solid transparent; border-top: 8px solid var(--text); }
+.mix-help, .mix-row { background: var(--bg2); border: 1px solid var(--strong); border-radius: 0 0 12px 12px; border-top: 0; padding: 14px; }
+.mix-help { text-align: center; color: var(--dim); }
+.mix-span { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-right: auto; }
+.mix-span b { color: var(--accent); }
+.mix-span span { color: var(--dim); font-size: 12px; }
+.mix-panel { background: var(--bg2); border: 1px solid var(--line); border-radius: 12px; padding: 14px; margin: 14px 0; overflow-wrap: anywhere; }
+.mix-timeline button, .mix-source { cursor: pointer; color: var(--text); font: inherit; border: 1px solid var(--line); background: var(--bg3); border-radius: 6px; }
+.mix-timeline .mix-note { position: absolute; top: 24px; width: 24px; height: 22px; background: var(--bg2); color: var(--warn); border-color: var(--warn); font-weight: 700; }
+.mix-forks { position: relative; }
+.mix-fork svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; stroke: var(--ink); stroke-width: 1.5; fill: none; opacity: .7; }
+.mix-fork button { position: absolute; color: var(--ink); border-color: color-mix(in srgb, var(--ink) 44%, var(--line)); font-size: 12px; }
+.mix-fork button:hover, .mix-fork button[aria-pressed=true] { border-color: var(--ink); box-shadow: 0 0 0 2px var(--accent-ring); }
+.mix-fork-label { display: flex; align-items: center; justify-content: space-between; gap: 6px; height: 26px; padding: 0 8px; }
+.mix-fork-label b { font-size: 11px; flex: none; }
+.mix-fork-label span, .mix-take span, .mix-source b, .mix-source small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.mix-take { height: 36px; overflow: hidden; padding: 0; }
+.mix-take canvas { position: absolute; inset: 0; width: 100%; height: 100%; opacity: .76; }
+.mix-take span { position: relative; width: fit-content; max-width: 100%; border-radius: 4px; margin: auto; padding: 2px 4px; background: color-mix(in srgb, var(--deep) 84%, transparent); }
+.mix-sources { display: grid; gap: 5px; max-height: clamp(150px, 32vh, 400px); overflow: auto; padding: 2px; }
+.mix-source { display: grid; grid-template-columns: minmax(88px, 21%) minmax(0, 1fr) 56px; gap: 10px; align-items: center; text-align: left; width: 100%; height: 48px; border-left-width: 4px; padding: 0 12px; }
+.mix-source small, .mix-source span:last-child, .mix-divider { font-size: 11px; color: var(--dim); }
+.mix-source span:last-child { text-align: right; }
+.mix-source-wave { position: relative; }
+.mix-source-wave::after { content: ''; position: absolute; top: 0; bottom: 0; left: var(--playhead); width: 1px; background: var(--text); opacity: .75; }
+.mix-source canvas { display: block; width: 100%; height: 36px; }
+.mix-source:not(:disabled):hover { border-color: var(--cyan); }
+.mix-source[aria-pressed=true] { border-color: var(--solo); background: var(--accent-soft); }
+.mix-source[aria-pressed=true] span:last-child { color: var(--solo); font-weight: bold; }
+.mix-source:disabled { opacity: .5; cursor: default; }
+.mix-divider { padding: 8px; }
+@media (max-width: 48em) {
+  .full-mix { padding: 12px 8px calc(22px + env(safe-area-inset-bottom)); }
+  .mix-wave { height: 185px; }
+  .mix-panel, .mix-row { padding: 9px; }
+  .mix-source { grid-template-columns: 90px minmax(0, 1fr) 42px; padding: 0 6px; gap: 6px; }
+}

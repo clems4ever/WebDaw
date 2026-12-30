@@ -57,6 +57,19 @@ pub fn all() -> Vec<&'static DeviceSpec> {
 
 fn build() -> Vec<DeviceSpec> {
     let sync: Vec<&'static str> = DELAY_SYNC.iter().map(|s| s.0).collect();
+    let graph = |instrument: bool| {
+        let mut params: Vec<_> = crate::graph::MACROS.iter().map(|m| p(m, 0.0, 1.0, 0.5, "", "Graph macro")).collect();
+        if instrument {
+            params.push(p("attack", 0.0, 10.0, 0.012, "s", "Attack time"));
+            params.push(p("release", 0.0, 10.0, 0.38, "s", "Note-off fade"));
+        }
+        params.push(p("level", -60.0, 12.0, 0.0, "dB", "Output gain"));
+        DeviceSpec {
+            kind: if instrument { "graph" } else { "graph_fx" }, instrument, params, presets: vec![],
+            desc: if instrument { "Polyphonic signal graph. Set code, optionally sample or zones for take(rate); see describe graph_code." }
+                  else { "Programmable stereo signal graph with input and sidechain key. See describe graph_code." },
+        }
+    };
     vec![
         DeviceSpec {
             kind: "synth",
@@ -304,6 +317,7 @@ fn build() -> Vec<DeviceSpec> {
             params: vec![p("gain", -60.0, 24.0, 0.0, "dB", "Gain")],
             presets: vec![],
         },
+        graph(true), graph(false),
     ]
 }
 

@@ -10,6 +10,8 @@ target/
 .token
 .webhook
 .comments.json
+.mix-branches.json*
+.checkpoints/
 .env
 .env.*
 !.env.example

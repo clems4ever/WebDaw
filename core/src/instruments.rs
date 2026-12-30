@@ -24,6 +24,7 @@ pub struct SampleZone {
 }
 
 pub trait Instrument: Send + Sync {
+    fn graph_mut(&mut self) -> Option<&mut crate::graph::Graph> { None }
     fn set_param(&mut self, name: &str, v: f64);
     fn note_on(&mut self, pitch: u8, vel: u8);
     fn note_off(&mut self, pitch: u8);
@@ -54,6 +55,7 @@ pub fn create_instrument(kind: &str, sr: f64, seed: u64) -> Option<Box<dyn Instr
 /// (the synth runs at the engine rate instead of twice it), for devices that cannot keep up.
 pub fn create_instrument_with(kind: &str, sr: f64, seed: u64, light: bool) -> Option<Box<dyn Instrument>> {
     match kind {
+        "graph" => Some(Box::new(crate::graph::Graph::new(sr, false))),
         "synth" => Some(Box::new(if light { Synth::light(sr, seed) } else { Synth::new(sr, seed) })),
         "drums" => Some(Box::new(Drums::new(sr, seed))),
         "sampler" => Some(Box::new(Sampler::new(sr))),
@@ -997,23 +999,24 @@ impl Sampler {
         }
     }
 
-    /// The zone to play for a note: among zones covering the key and velocity, rotate; if the
-    /// key is outside every zone, use the one with the nearest root so no note is ever silent.
-    fn pick_zone(&mut self, pitch: u8, vel: u8) -> Option<usize> {
-        let p = pitch.min(127);
-        let hits: Vec<usize> = (0..self.zones.len()).filter(|&i| { let z = &self.zones[i]; z.lo <= p && p <= z.hi && z.vel_lo <= vel && vel <= z.vel_hi }).collect();
-        if !hits.is_empty() {
-            let k = self.rr[p as usize] as usize;
-            self.rr[p as usize] = self.rr[p as usize].wrapping_add(1);
-            return Some(hits[k % hits.len()]);
-        }
-        let in_vel = |z: &SampleZone| z.vel_lo <= vel && vel <= z.vel_hi;
-        let any_vel = self.zones.iter().any(in_vel);
-        (0..self.zones.len()).filter(|&i| !any_vel || in_vel(&self.zones[i])).min_by(|&a, &b| {
-            let d = |i: usize| (self.zones[i].root - p as f64).abs();
-            d(a).partial_cmp(&d(b)).unwrap_or(std::cmp::Ordering::Equal)
-        })
+}
+
+/// Shared by the sampler and graph take readers. Rotate matching zones without allocating
+/// on the audio thread, falling back to the closest root in the requested velocity layer.
+pub(crate) fn pick_zone<'a>(zones: &'a [SampleZone], rr: &mut [u8; 128], pitch: u8, vel: u8) -> Option<&'a SampleZone> {
+    let p = pitch.min(127);
+    let in_vel = |z: &SampleZone| z.vel_lo <= vel && vel <= z.vel_hi;
+    let mut hits = zones.iter().filter(|z| z.lo <= p && p <= z.hi && in_vel(z));
+    let n = hits.clone().count();
+    if n > 0 {
+        let k = &mut rr[p as usize];
+        let selected = hits.nth(*k as usize % n);
+        *k = k.wrapping_add(1);
+        return selected;
     }
+    let any_vel = zones.iter().any(in_vel);
+    let distance = |z: &SampleZone| (z.root - p as f64).abs();
+    zones.iter().filter(|z| !any_vel || in_vel(z)).min_by(|a, b| distance(a).total_cmp(&distance(b)))
 }
 
 impl Instrument for Sampler {
@@ -1036,8 +1039,7 @@ impl Instrument for Sampler {
             let Some(s) = self.sample.clone() else { return };
             (s, self.root, 0.0, 1.0)
         } else {
-            let Some(i) = self.pick_zone(pitch, vel) else { return };
-            let z = &self.zones[i];
+            let Some(z) = pick_zone(&self.zones, &mut self.rr, pitch, vel) else { return };
             (z.data.clone(), z.root, z.tune, z.gain)
         };
         if self.voices.len() >= 32 {

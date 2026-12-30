@@ -235,6 +235,12 @@ describe('socket', () => {
     await until(() => notes().some((t) => t.includes('is looking at')));
     server.emit({ type: 'reaction', comment: { id: 'c9', text: 'short', author: 'human', time: 1, reaction: { reaction: 'cleared', by: 'claude', time: 3 } } });
     await until(() => notes().some((t) => t.includes('cleared the comment')));
+    // a reply that comes with the reaction is announced, and kept on the comment
+    server.emit({ type: 'reaction', comment: { id: 'c9', text: 'short', author: 'human', time: 1, reaction: { reaction: 'cleared', by: 'pi', time: 50 }, reply: { text: 'Done: -3 dB.', by: 'pi', time: 50 } } });
+    await until(() => notes().some((t) => t.includes('cleared the comment “short” and replied')));
+    expect(get().comments[0].reply!.text).toBe('Done: -3 dB.');
+    server.emit({ type: 'reaction', comment: { id: 'c9', text: 'short', author: 'human', time: 1, reaction: { reaction: 'eyes', by: 'pi', time: 60 }, reply: { text: 'Which bar?', by: 'pi', time: 60 } } });
+    await until(() => notes().some((t) => t.includes('replied to the comment “short”')));
   });
   test('a finished render offers the file', async () => {
     server.emit({ type: 'render', url: SONG + '/renders/song.wav', file: 'song.wav', actor: 'claude' });

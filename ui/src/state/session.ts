@@ -4,7 +4,7 @@ import { binary, client, ok, setUnauthorisedHandler, type AuthConfig, type Membe
 import type { Registry } from '../lib/types';
 import { resetMeters } from '../lib/meters';
 import { get, live, set } from './store';
-import { audioOff, connect, disconnect, fetchComments, fetchProject, stopRecord } from './actions';
+import { audioOff, closeMix, connect, disconnect, fetchComments, fetchProject, stopRecord } from './actions';
 
 /** The sign-in page, coming back to `next` afterwards. */
 export const loginPath = (next = location.pathname + location.search) => (next && next !== '/' && !next.startsWith('/login') ? `/login?next=${encodeURIComponent(next)}` : '/login');
@@ -90,6 +90,7 @@ export async function openProject(pid: string): Promise<ProjectInfo> {
 export function closeProject() {
   if (get().pid === null) return;
   stopRecord();
+  closeMix();
   disconnect();
   audioOff();
   resetMeters();

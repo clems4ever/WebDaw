@@ -89,8 +89,10 @@ Render a project folder without a server:
 
 ## Deploy with Docker
 
-Every commit on `dev` that passes CI is published as an image:
-`ghcr.io/clems4ever/webdaw:latest` (also tagged `:dev` and `:sha-<commit>`). It holds the server and the web
+Every commit on the publishing branch that passes CI is published as an image,
+`ghcr.io/<owner>/webdaw:latest` (also tagged with the branch name and `:sha-<commit>`), for
+example `ghcr.io/clems4ever/webdaw:latest`. The publishing branch is the repository's default
+branch, or the one named by the repository variable `PUBLISH_BRANCH`. It holds the server and the web
 interface, keeps everything under `/data`, listens on port 7890 and is configured by environment
 variables (`DAW_PUBLIC_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET_FILE`; see `daw` without
 arguments for the rest).
@@ -159,13 +161,16 @@ daw call render --project <id> '{}'      # writes a WAV and returns loudness, pe
   for plugging in and out, they play the selected instrument track (sustain pedal included),
   and ● records them: with a loop set, pass after pass, each saved as the playhead wraps so the
   next pass plays it back (overdub), optionally snapped to a grid.
-- **Document and commands**: 23 commands (tracks, devices, clips, notes, automation, sends,
-  audio clips). Batches are atomic. Undo is scoped by actor, so a person can undo their own
+- **Document and commands**: 24 commands (tracks, devices, clips, notes, automation, sends,
+  audio clips, slice variations). Batches are atomic. Undo is scoped by actor, so a person can undo their own
   edits without undoing an agent's.
 - **Engine**: 64-bit float, sample-accurate note timing, latency compensation across the whole
   graph, sidechain, sends and buses, solo and stems, tracks processed in parallel. Renders are
   deterministic: the same project always produces the same file.
-- **Devices**: synth (band-limited oscillators, 2× oversampled), drum machine, sampler
+- **Devices**: synth (band-limited oscillators, 2× oversampled), graph instruments and effects
+  (small signal programs, `code` on add_track / add_device: see `describe graph_code`; written
+  by a person or an agent, compiled by the engine, with no host code or I/O, run in the
+  browser like every other device), drum machine, sampler
   (single file, or multi-sampled with key zones, velocity layers and round robin; a folder of
   WAVs is mapped from the note names and layers in its file names), EQ,
   compressor, reverb, delay, chorus, saturator (4× oversampled), filter, stereo width, gain,
@@ -203,6 +208,57 @@ daw call render --project <id> '{}'      # writes a WAV and returns loudness, pe
   same time axis; double-click a lane to edit it. History with actor names, command palette
   (Ctrl+K, which also accepts raw JSON commands), the song played in the browser, MIDI
   keyboard input.
+
+## Full mix and slice branches
+
+Select **Full mix** in the project header (in the menu on phones). Drag across the waveform,
+then choose **Comment…** to send the exact range, or **Vary…** to loop it. The instrument
+buttons show the signal in that slice, active sources first. Click one or several to solo
+and target them, or **Clear** to hear the mix again. Playback, seeking, loops and solos are
+private to this browser. The shared transport and saved mixer stay put.
+
+With **Agent · webhook**, type what should change in **Comment**. **Tone** (automated EQ)
+and **Melody** (complete pitched notes) start unchecked. A comment alone is enough. You can
+also check either or both options, with or without a comment. **Local** uses those options
+without an agent. The separate **Comment…** action sends one request to the editing agent;
+it doesn't generate takes.
+
+Request 1–8 alternatives (four by default). Keep working while the agent runs. Each fork shows
+what actually came back, such as **New audio** or **EQ**. Click to audition in the mix.
+**Space** plays or pauses, **L** loops, **0** returns to the original and **1–8** switch takes.
+**Apply variation** writes editable clips, notes and automation as one undoable edit, only if the
+previewed revision still matches. Other forks stay available. Discarding a fork cancels its
+callback without changing the song.
+
+The overview is mapped once on opening; **Refresh waveform** rebuilds it. Edits invalidate
+cached audio, not the selection or the whole map. Like everything you hear, the monitor is
+rendered in this browser, by the engine in a worker (`wasm/js/monitor-worker.js`, on
+`daw_core::monitor`): audio streams to the player as it is rendered, and short phrases are
+cached (up to 16 seconds, 96 MiB total). Its bounded lead-in chases held notes; long effect
+tails and free-running instruments can differ from an export. No preview writes a file, and the
+server never renders one.
+
+### Agent proposals
+
+The project's existing webhook receives `mix_branch` events separately from `comment` events.
+The receiver posts `{"key":"…","takes":[…]}` to `callback.url` with `callback.key`. Each take
+has a short `name` and the relevant fields: `eq` (low, mid and high gains in ±12 dB),
+`steps` (1–128 offsets from −8 to 8 in the source pitch collection) or `clips`. A comment in
+`text` is the primary instruction. If it cannot be fulfilled, send `error` instead of unrelated
+takes. A clip change identifies a whole selected audio clip by `clip` ID and can set `gain_db`,
+`transpose`, `stretch`, `offset` or a replacement `path`. A trusted local worker can stage new
+WAVs under `audio/branches/<branch-id>/` in the project (set `BRIDGE_DATA` to the server's data
+directory for a local bridge). Replacements retain timing, fades and routing, and default to
+natural speed and pitch with zero offset and unity gain. The callback key cannot edit the
+song, select other tracks or complete another job. Pending and completed branches live in
+`.mix-branches.json` beside the project, outside its edit history. See `/docs/api/` for the
+project-scoped `branches` endpoints.
+
+`scripts/comment-bridge.mjs` handles proposals in a separate Oyster conversation. Set
+`BRIDGE_DAW_URL` to the server origin (default `http://127.0.0.1:7890`) and `DAW_PUBLIC_URL`
+if the server advertises a different public origin. Use `BRIDGE_HARNESS=pi` for Pi proposals
+instead of Claude Code. Only give the webhook address to trusted projects: ordinary comments
+are still requests to an editing agent, not proposals.
 
 ## The project's WebSocket
 
@@ -260,23 +316,53 @@ and open clients show it at once. `GET /api/projects/<id>/comments` lists the co
 context and reaction. The latest 200 are kept, in the project's `.comments.json` (not part of
 `project.json`, and ignored by git: it holds the reaction keys).
 
-### Comments answered by Claude
+A reaction can carry a reply, `"reply": "Lowered the bass by 3 dB in bars 9–16."`, which is shown
+under the comment: what was changed, or why nothing was. And every comment is a checkpoint: the
+song is saved as it is when the comment is made (in the project's `.checkpoints/`), and
+`POST /api/projects/<id>/comments/<comment id>/revert` (the comment's Revert button) puts it back
+to that state. Everything changed since then, by anyone, is taken back as one step, which undo
+restores. Only the song (`project.json`) is saved, not the sound files beside it.
+
+### One comment bridge for multiple projects
 
 `scripts/comment-bridge.mjs` is a small local server that turns each comment into a prompt for
-a Claude Code session in [Oyster](http://127.0.0.1:8080), one session per project (named
-"Web DAW comments · <project>"), running Opus 5.5 by default. The bridge sets the
+a Claude Code or Pi session in [Oyster](http://127.0.0.1:8080). Use the same private hook
+for all trusted projects in one studio. Project directories, not song titles, identify the
+conversations. Each project gets its own editing thread and a separate proposal thread
+for Full mix. A project can be renamed without losing either thread. IDs and thread keys
+are saved in `BRIDGE_STATE` so restarting the relay does not mix up projects. The bridge sets the
 reactions: `eyes` as soon as the session has the comment, and `cleared` when the agent, having
 made the change through the DAW API as actor `claude`, reports it with the
 `POST /done/<token>` address it was given in its prompt. A comment it could not act on keeps its `eyes`.
 
 ```sh
 node scripts/comment-bridge.mjs     # prints the webhook address, http://127.0.0.1:7810/hook/<secret>
-# then set that address as the project's webhook (the comment dialog asks for it)
+# Set that same address as the webhook in each participating project.
+# Or run a Pi relay with an explicit data root and a private DAW endpoint:
+BRIDGE_HARNESS=pi BRIDGE_DATA=/srv/studio/data \
+  BRIDGE_DAW_URL=http://127.0.0.1:7890 DAW_PUBLIC_URL=https://daw.example.com \
+  node scripts/comment-bridge.mjs
 ```
 
-The bridge was written for the single-project server, which it found by port and `--project`
-argument; it has not been updated for project ids yet (the payload's `project.id`, and the
-project's folder `<data>/projects/<id>/` with its `.token`).
+The bridge finds a comment's project on this machine through the server that sent it: the
+payload's `project.id` and the server's `--data` folder give `<data>/projects/<id>/` (with its
+`.token`); the older single-project server is found by its port and `--project` argument. When
+the server's public address is not the one the bridge can reach (a proxy, a self-signed
+certificate), `BRIDGE_SERVERS=https://daw.example.com=http://127.0.0.1:7890` maps one to the other.
+Separate mappings with commas to serve additional DAW processes. With an explicit
+`BRIDGE_DATA`, the configured `BRIDGE_DAW_URL` need not be discoverable via Linux `/proc`.
+The project ID, exact callback path and local project folder must agree. Neither browser
+`source` URLs nor display names are used as fallback destinations. Events in each thread
+are queued in order; one busy song does not block the others. Run the loopback integration
+checks with `node --test scripts/comment-bridge.test.mjs`.
+The agent reports with a summary, `POST /done/<token>` with the text as the body, which becomes
+the comment's reply; `POST /reply/<token>` answers a question without clearing the comment.
+
+For a Pi session, the same relay accepts `BRIDGE_HARNESS=pi` (with `BRIDGE_PROVIDER` and
+`BRIDGE_MODEL`). It then checks Pi's active model and waits for the prompt to be accepted before
+marking the comment seen; comments received while Pi is working are queued as follow-ups.
+`BRIDGE_PROJECTS` restricts the relay to a comma-separated list of project folders, and
+`BRIDGE_QUIET=1` keeps the secret webhook address out of service logs.
 
 The secret in the address is what lets a comment through, since a comment ends up as a prompt
 for an agent that can edit files; the bridge listens on 127.0.0.1 only. It reads Oyster's token
